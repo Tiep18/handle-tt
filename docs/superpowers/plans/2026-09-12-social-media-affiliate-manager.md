@@ -125,7 +125,7 @@ File boundaries are intentional: renderer features contain presentation, main-pr
 - Consumes: None beyond the approved spec.
 - Produces: `createMainWindowOptions(): Electron.BrowserWindowConstructorOptions`, an Electron app with isolated main/preload/renderer builds, and runnable Vitest scripts.
 
-- [ ] **Step 1: Generate the React-TypeScript Electron project and install exact dependencies**
+- [x] **Step 1: Generate the React-TypeScript Electron project and install exact dependencies**
 
 Run from the repository root:
 
@@ -138,7 +138,7 @@ npm install --save-dev --save-exact vitest @vitest/coverage-v8 @testing-library/
 
 Expected: `app/package-lock.json` exists and all dependencies resolve without peer-dependency errors.
 
-- [ ] **Step 2: Write the failing BrowserWindow security test**
+- [x] **Step 2: Write the failing BrowserWindow security test**
 
 ```ts
 // app/tests/unit/main/createMainWindow.test.ts
@@ -156,13 +156,13 @@ describe('createMainWindowOptions', () => {
 })
 ```
 
-- [ ] **Step 3: Run the test and verify the module is missing**
+- [x] **Step 3: Run the test and verify the module is missing**
 
 Run: `npm test -- --run tests/unit/main/createMainWindow.test.ts`
 
 Expected: FAIL because `src/main/window/createMainWindow.ts` does not exist.
 
-- [ ] **Step 4: Implement the minimal hardened window factory and lifecycle**
+- [x] **Step 4: Implement the minimal hardened window factory and lifecycle**
 
 ```ts
 // app/src/main/window/createMainWindow.ts
@@ -190,7 +190,7 @@ export function createMainWindowOptions(): BrowserWindowConstructorOptions {
 
 Update `app/src/main/index.ts` to create the window from these options, show it on `ready-to-show`, deny unexpected navigation and new-window requests, and keep the application running when the window closes on event is later intercepted by the tray runtime.
 
-- [ ] **Step 5: Configure Vitest projects and package scripts**
+- [x] **Step 5: Configure Vitest projects and package scripts**
 
 Add scripts:
 
@@ -209,7 +209,7 @@ Add scripts:
 
 Configure a Node environment for main/shared tests and jsdom for renderer tests in `app/vitest.config.ts`.
 
-- [ ] **Step 6: Verify the shell**
+- [x] **Step 6: Verify the shell**
 
 Run:
 
@@ -222,7 +222,7 @@ npm run build
 
 Expected: all commands exit zero and the renderer opens without Node globals.
 
-- [ ] **Step 7: Commit the shell**
+- [x] **Step 7: Commit the shell**
 
 ```powershell
 git add app
