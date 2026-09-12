@@ -1,0 +1,55 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { GraphClient } from '../../../src/main/meta/graphClient'
+import { InstagramAdapter } from '../../../src/main/meta/instagramAdapter'
+
+it('resumably uploads and publishes a local Instagram Reel before creating its comment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'instagram-reel-'))
+  const videoPath = join(directory, 'video.mp4')
+  await writeFile(videoPath, Buffer.from('video-bytes'))
+  const calls: Array<{ url: string; method: string; headers: Headers }> = []
+  const responses = [
+    { id: 'container-1' },
+    { success: true, message: 'Upload successful.' },
+    { status_code: 'FINISHED' },
+    { id: 'media-1' },
+    { id: 'comment-1' }
+  ]
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({
+      url: input.toString(),
+      method: init?.method ?? 'GET',
+      headers: new Headers(init?.headers)
+    })
+    return Response.json(responses.shift())
+  }
+  const adapter = new InstagramAdapter(
+    new GraphClient({ graphVersion: 'v26.0', accessToken: 'page-token', fetchImpl }),
+    { sleep: async () => undefined }
+  )
+
+  try {
+    const post = await adapter.publishReel({
+      instagramAccountId: 'ig-1',
+      videoPath,
+      caption: 'Caption'
+    })
+    const comment = await adapter.publishComment(post.remotePostId, 'Affiliate link')
+
+    expect(post).toEqual({ remotePostId: 'media-1' })
+    expect(comment).toEqual({ remoteCommentId: 'comment-1' })
+    expect(calls.map(({ url }) => url)).toEqual([
+      'https://graph.facebook.com/v26.0/ig-1/media',
+      'https://rupload.facebook.com/ig-api-upload/v26.0/container-1',
+      'https://graph.facebook.com/v26.0/container-1?fields=status_code%2Cstatus',
+      'https://graph.facebook.com/v26.0/ig-1/media_publish',
+      'https://graph.facebook.com/v26.0/media-1/comments'
+    ])
+    expect(calls[1].headers.get('offset')).toBe('0')
+    expect(calls[1].headers.get('file_size')).toBe('11')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

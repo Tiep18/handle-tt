@@ -1,0 +1,51 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, it } from 'vitest'
+import { FacebookAdapter } from '../../../src/main/meta/facebookAdapter'
+import { GraphClient } from '../../../src/main/meta/graphClient'
+
+it('uploads and publishes a local Facebook Reel before creating its comment', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'facebook-reel-'))
+  const videoPath = join(directory, 'video.mp4')
+  await writeFile(videoPath, Buffer.from('video-bytes'))
+  const calls: Array<{ url: string; method: string; headers: Headers }> = []
+  const responses = [
+    { video_id: 'video-1', upload_url: 'https://rupload.facebook.com/video-upload/v26.0/video-1' },
+    { success: true },
+    { status: { video_status: 'ready' } },
+    { success: true },
+    { id: 'comment-1' }
+  ]
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({
+      url: input.toString(),
+      method: init?.method ?? 'GET',
+      headers: new Headers(init?.headers)
+    })
+    return Response.json(responses.shift())
+  }
+  const adapter = new FacebookAdapter(
+    new GraphClient({ graphVersion: 'v26.0', accessToken: 'page-token', fetchImpl }),
+    { sleep: async () => undefined }
+  )
+
+  try {
+    const post = await adapter.publishReel({ pageId: 'page-1', videoPath, caption: 'Caption' })
+    const comment = await adapter.publishComment(post.remotePostId, 'Affiliate link')
+
+    expect(post).toEqual({ remotePostId: 'video-1' })
+    expect(comment).toEqual({ remoteCommentId: 'comment-1' })
+    expect(calls.map(({ url }) => url)).toEqual([
+      'https://graph.facebook.com/v26.0/page-1/video_reels?upload_phase=start',
+      'https://rupload.facebook.com/video-upload/v26.0/video-1',
+      'https://graph.facebook.com/v26.0/video-1?fields=status',
+      'https://graph.facebook.com/v26.0/page-1/video_reels',
+      'https://graph.facebook.com/v26.0/video-1/comments'
+    ])
+    expect(calls[1].headers.get('offset')).toBe('0')
+    expect(calls[1].headers.get('file_size')).toBe('11')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})

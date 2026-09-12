@@ -249,7 +249,7 @@ git commit -m "build: scaffold hardened Electron application"
 - Consumes: Electron shell from Task 1; user-supplied Meta App ID, App Secret, test Page, linked Professional account, local MP4, prepared caption, product URL, and comment.
 - Produces: `MetaAuthService.connect()`, minimal `FacebookAdapter.publishReel()` and `InstagramAdapter.publishReel()` proof paths, and a PASS or BLOCKED feasibility report. Later tasks may reuse these interfaces only after PASS.
 
-- [ ] **Step 1: Define secret-free environment inputs**
+- [x] **Step 1: Define secret-free environment inputs**
 
 ```dotenv
 # app/.env.example
@@ -264,7 +264,7 @@ META_TEST_COMMENT=Affiliate test link: https://example.com/product
 
 Add `.env` to `app/.gitignore`. Do not print environment values.
 
-- [ ] **Step 2: Write failing OAuth state and redaction tests**
+- [x] **Step 2: Write failing OAuth state and redaction tests**
 
 ```ts
 // app/tests/unit/meta/oauthServer.test.ts
@@ -288,13 +288,13 @@ it('redacts access tokens from diagnostic URLs', () => {
 })
 ```
 
-- [ ] **Step 3: Run the focused tests and verify failure**
+- [x] **Step 3: Run the focused tests and verify failure**
 
 Run: `npm test -- --run tests/unit/meta/oauthServer.test.ts tests/unit/meta/graphClient.test.ts`
 
 Expected: FAIL because the Meta modules do not exist.
 
-- [ ] **Step 4: Implement the loopback OAuth proof**
+- [x] **Step 4: Implement the loopback OAuth proof**
 
 Implement `oauthServer.ts` with a one-request HTTP server bound only to `127.0.0.1:42813`, a cryptographically random `state`, a five-minute timeout, exact-path matching for `/oauth/callback`, and a plain success page that asks the user to return to the app. Implement `MetaAuthService.connect()` to open the system browser, validate state, exchange the code in the main process, call `/me/accounts?fields=id,name,tasks,access_token,instagram_business_account`, and retain tokens in memory for the spike only.
 
@@ -312,7 +312,7 @@ const META_SCOPES = [
 ].join(',')
 ```
 
-- [ ] **Step 5: Implement minimal official publishing calls**
+- [x] **Step 5: Implement minimal official publishing calls**
 
 Define stable adapter results:
 
@@ -329,11 +329,11 @@ export interface PublishedComment {
 
 Facebook proof: create Reel session, stream the local binary to the returned upload URI, poll processing, publish, then `POST /{remotePostId}/comments` with the supplied comment.
 
-Instagram proof: create a `REELS` container with `upload_type=resumable`, upload local bytes to the returned `rupload.facebook.com` URI, poll `status_code` until `FINISHED`, publish the container, then `POST /{remotePostId}/comments` with the supplied comment.
+Instagram proof: create a `REELS` container with `upload_type=resumable`, upload local bytes to `https://rupload.facebook.com/ig-api-upload/{graphVersion}/{containerId}`, poll `status_code` until `FINISHED`, publish the container, then `POST /{remotePostId}/comments` with the supplied comment.
 
 Every request uses an abort timeout and the redacted diagnostic helper. No token is written to disk during the spike.
 
-- [ ] **Step 6: Run automated proof-helper tests**
+- [x] **Step 6: Run automated proof-helper tests**
 
 Run:
 
@@ -356,13 +356,13 @@ Expected evidence:
 - An Instagram Reel appears from direct local resumable upload and its prepared comment appears once.
 - Console output contains remote IDs but no token or App Secret.
 
-- [ ] **Step 8: Record and enforce the gate**
+- [x] **Step 8: Record and enforce the gate**
 
 Write `meta-feasibility-results.md` with date, Graph version, account types, video properties, endpoint sequence, returned remote IDs, screenshots or manually verified URLs, and a verdict of `PASS` or `BLOCKED`. Never copy credentials into the report.
 
 If either desktop OAuth or Instagram local upload is blocked, commit only the spike code and evidence, stop execution, and return to design. Do not begin Task 3.
 
-- [ ] **Step 9: Commit the feasibility evidence**
+- [x] **Step 9: Commit the feasibility evidence**
 
 ```powershell
 git add app/.env.example app/.gitignore app/src/main/meta app/tests/unit/meta docs/superpowers/research/meta-feasibility-results.md
