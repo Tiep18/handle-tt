@@ -1,32 +1,33 @@
 import { expect, it } from 'vitest'
-import {
-  buildMetaAuthorizationUrl,
-  MetaAuthService,
-  META_SCOPES
-} from '../../../src/main/meta/metaAuthService'
+import { MetaAuthService, META_SCOPES } from '../../../src/main/meta/metaAuthService'
 
-it('builds a Facebook authorization URL with the exact publishing scopes', () => {
-  const url = buildMetaAuthorizationUrl({
-    appId: 'app-123',
-    redirectUri: 'http://127.0.0.1:42813/oauth/callback',
-    state: 'state-123',
-    graphVersion: 'v26.0'
-  })
-
-  expect(url.origin).toBe('https://www.facebook.com')
-  expect(url.pathname).toBe('/v26.0/dialog/oauth')
-  expect(url.searchParams.get('client_id')).toBe('app-123')
-  expect(url.searchParams.get('redirect_uri')).toBe('http://127.0.0.1:42813/oauth/callback')
-  expect(url.searchParams.get('state')).toBe('state-123')
-  expect(url.searchParams.get('scope')).toBe(META_SCOPES)
-})
-
-it('exchanges the callback code and discovers managed Page and Instagram channels', async () => {
-  const requests: string[] = []
-  const fetchImpl: typeof fetch = async (input) => {
+it('uses Device Login and discovers managed Page and Instagram channels', async () => {
+  const requests: Array<{ url: string; body: URLSearchParams }> = []
+  let pollCount = 0
+  const fetchImpl: typeof fetch = async (input, init) => {
     const url = input.toString()
-    requests.push(url)
-    if (url.includes('/oauth/access_token')) return Response.json({ access_token: 'user-token' })
+    const body = new URLSearchParams(String(init?.body ?? ''))
+    requests.push({ url, body })
+
+    if (url.endsWith('/device/login')) {
+      return Response.json({
+        code: 'long-device-code',
+        user_code: 'ABCD-1234',
+        verification_uri: 'https://www.facebook.com/device',
+        expires_in: 420,
+        interval: 5
+      })
+    }
+    if (url.endsWith('/device/login_status')) {
+      pollCount += 1
+      if (pollCount === 1) {
+        return Response.json(
+          { error: { code: 31, error_subcode: 1349174, message: 'Authorization pending' } },
+          { status: 400 }
+        )
+      }
+      return Response.json({ access_token: 'user-token', expires_in: 5_183_996 })
+    }
     return Response.json({
       data: [
         {
@@ -40,32 +41,33 @@ it('exchanges the callback code and discovers managed Page and Instagram channel
     })
   }
   let openedUrl = ''
-  let callbackClosed = false
+  let displayedCode = ''
+  let sleptFor = 0
   const service = new MetaAuthService(
-    {
-      appId: 'app-123',
-      appSecret: 'app-secret',
-      redirectUri: 'http://127.0.0.1:42813/oauth/callback',
-      graphVersion: 'v26.0'
-    },
+    { appId: 'app-123', clientToken: 'client-token', graphVersion: 'v26.0' },
     {
       fetchImpl,
       openExternal: async (url) => {
         openedUrl = url
       },
-      callbackServerFactory: async () => ({
-        callbackUrl: 'http://127.0.0.1:42813/oauth/callback',
-        waitForCode: Promise.resolve('code-123'),
-        close: async () => {
-          callbackClosed = true
-        }
-      })
+      showDeviceCode: ({ userCode }) => {
+        displayedCode = userCode
+      },
+      sleep: async (milliseconds) => {
+        sleptFor += milliseconds
+      }
     }
   )
 
   const connection = await service.connect()
 
-  expect(new URL(openedUrl).pathname).toBe('/v26.0/dialog/oauth')
+  expect(requests[0].url).toBe('https://graph.facebook.com/v26.0/device/login')
+  expect(requests[0].body.get('access_token')).toBe('app-123|client-token')
+  expect(requests[0].body.get('scope')).toBe(META_SCOPES)
+  expect(openedUrl).toBe('https://www.facebook.com/device?user_code=ABCD-1234')
+  expect(displayedCode).toBe('ABCD-1234')
+  expect(sleptFor).toBe(5_000)
+  expect(requests[1].body.get('code')).toBe('long-device-code')
   expect(connection.pages).toEqual([
     {
       id: 'page-1',
@@ -75,9 +77,32 @@ it('exchanges the callback code and discovers managed Page and Instagram channel
       instagramAccountId: 'ig-1'
     }
   ])
-  expect(requests[0]).toContain('/v26.0/oauth/access_token?')
-  expect(requests[1]).toBe(
-    'https://graph.facebook.com/v26.0/me/accounts?fields=id%2Cname%2Ctasks%2Caccess_token%2Cinstagram_business_account'
+})
+
+it('stops polling when a Device Login code expires', async () => {
+  const fetchImpl: typeof fetch = async (input) => {
+    if (input.toString().endsWith('/device/login')) {
+      return Response.json({
+        code: 'expired-code',
+        user_code: 'OLD-CODE',
+        verification_uri: 'https://www.facebook.com/device',
+        expires_in: 1,
+        interval: 5
+      })
+    }
+    return Response.json(
+      { error: { code: 463, error_subcode: 1349152, message: 'Activation code expired' } },
+      { status: 400 }
+    )
+  }
+  const service = new MetaAuthService(
+    { appId: 'app-123', clientToken: 'client-token', graphVersion: 'v26.0' },
+    {
+      fetchImpl,
+      openExternal: async () => undefined,
+      sleep: async () => undefined
+    }
   )
-  expect(callbackClosed).toBe(true)
+
+  await expect(service.connect()).rejects.toThrow('Meta Device Login code expired')
 })

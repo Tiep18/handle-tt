@@ -10,8 +10,7 @@ import { MetaAuthService } from './metaAuthService'
 
 const spikeConfigSchema = z.object({
   META_APP_ID: z.string().trim().min(1),
-  META_APP_SECRET: z.string().trim().min(1),
-  META_REDIRECT_URI: z.url().refine((value) => new URL(value).hostname === '127.0.0.1'),
+  META_CLIENT_TOKEN: z.string().trim().min(1),
   META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/),
   META_TEST_VIDEO_PATH: z.string().trim().min(1),
   META_TEST_PAGE_ID: z.string().trim().min(1),
@@ -21,8 +20,7 @@ const spikeConfigSchema = z.object({
 
 export interface SpikeConfig {
   appId: string
-  appSecret: string
-  redirectUri: string
+  clientToken: string
   graphVersion: string
   videoPath: string
   pageId: string
@@ -36,8 +34,7 @@ export function parseSpikeConfig(environment: NodeJS.ProcessEnv): SpikeConfig {
 
   return {
     appId: parsed.data.META_APP_ID,
-    appSecret: parsed.data.META_APP_SECRET,
-    redirectUri: parsed.data.META_REDIRECT_URI,
+    clientToken: parsed.data.META_CLIENT_TOKEN,
     graphVersion: parsed.data.META_GRAPH_VERSION,
     videoPath: parsed.data.META_TEST_VIDEO_PATH,
     pageId: parsed.data.META_TEST_PAGE_ID,
@@ -61,11 +58,15 @@ export async function runMetaSpike(config: SpikeConfig): Promise<void> {
   const authService = new MetaAuthService(
     {
       appId: config.appId,
-      appSecret: config.appSecret,
-      redirectUri: config.redirectUri,
+      clientToken: config.clientToken,
       graphVersion: config.graphVersion
     },
-    { openExternal }
+    {
+      openExternal,
+      showDeviceCode: ({ userCode, verificationUri }) => {
+        console.log(`Meta Device Login: open ${verificationUri} and enter code ${userCode}`)
+      }
+    }
   )
   const connection = await authService.connect()
   const page = connection.pages.find(({ id }) => id === config.pageId)

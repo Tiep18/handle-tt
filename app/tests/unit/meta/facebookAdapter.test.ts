@@ -23,6 +23,12 @@ it('uploads and publishes a local Facebook Reel before creating its comment', as
       method: init?.method ?? 'GET',
       headers: new Headers(init?.headers)
     })
+    if (input.toString().startsWith('https://rupload.facebook.com/') && init?.body) {
+      for await (const _chunk of init.body as unknown as AsyncIterable<Uint8Array>) {
+        // Consume the upload stream like fetch does so Windows releases the test file handle.
+        void _chunk
+      }
+    }
     return Response.json(responses.shift())
   }
   const adapter = new FacebookAdapter(
