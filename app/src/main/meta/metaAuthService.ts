@@ -1,18 +1,27 @@
+import { randomBytes } from 'node:crypto'
 import { GraphClient } from './graphClient'
 
-export const META_SCOPES = [
-  'pages_show_list',
-  'pages_manage_posts',
-  'pages_read_engagement',
-  'pages_manage_engagement',
-  'instagram_basic',
-  'instagram_content_publish',
-  'instagram_manage_comments'
-].join(',')
+export const META_DESKTOP_REDIRECT_URI = 'https://localhost:42813/oauth/callback'
+
+export function buildMetaAuthorizationUrl(options: {
+  appId: string
+  configId: string
+  graphVersion: string
+  state: string
+}): URL {
+  const url = new URL(`https://www.facebook.com/${options.graphVersion}/dialog/oauth`)
+  url.searchParams.set('client_id', options.appId)
+  url.searchParams.set('config_id', options.configId)
+  url.searchParams.set('redirect_uri', META_DESKTOP_REDIRECT_URI)
+  url.searchParams.set('response_type', 'token')
+  url.searchParams.set('state', options.state)
+  url.searchParams.set('display', 'popup')
+  return url
+}
 
 export interface MetaAuthConfig {
   appId: string
-  clientToken: string
+  configId: string
   graphVersion: string
 }
 
@@ -26,30 +35,20 @@ export interface MetaPageConnection {
 
 export interface MetaConnection {
   userAccessToken: string
+  grantedPermissions: string[]
+  declinedPermissions: string[]
   pages: MetaPageConnection[]
 }
 
-interface DeviceCode {
-  code: string
-  user_code: string
-  verification_uri: string
-  expires_in: number
-  interval: number
-}
-
-interface DeviceLoginStatus {
-  access_token?: string
-  error?: {
-    code?: number
-    error_subcode?: number
-  }
+export interface MetaAuthorizationRequest {
+  url: URL
+  redirectUri: string
+  expectedState: string
 }
 
 interface MetaAuthDependencies {
   fetchImpl?: typeof fetch
-  openExternal(url: string): Promise<void>
-  showDeviceCode?(code: { userCode: string; verificationUri: string }): void
-  sleep?(milliseconds: number): Promise<void>
+  authorize(request: MetaAuthorizationRequest): Promise<string>
 }
 
 interface AccountsResponse {
@@ -62,52 +61,67 @@ interface AccountsResponse {
   }>
 }
 
-const pendingAuthorizationSubcode = 1_349_174
-const expiredCodeSubcode = 1_349_152
+interface PermissionsResponse {
+  data: Array<{ permission: string; status: string }>
+}
 
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+interface BusinessesResponse {
+  data: Array<{ id: string; name: string }>
 }
 
 export class MetaAuthService {
   readonly #config: MetaAuthConfig
   readonly #fetch: typeof fetch
-  readonly #openExternal: (url: string) => Promise<void>
-  readonly #showDeviceCode: (code: { userCode: string; verificationUri: string }) => void
-  readonly #sleep: (milliseconds: number) => Promise<void>
+  readonly #authorize: (request: MetaAuthorizationRequest) => Promise<string>
 
   constructor(config: MetaAuthConfig, dependencies: MetaAuthDependencies) {
     this.#config = config
     this.#fetch = dependencies.fetchImpl ?? fetch
-    this.#openExternal = dependencies.openExternal
-    this.#showDeviceCode = dependencies.showDeviceCode ?? (() => undefined)
-    this.#sleep = dependencies.sleep ?? delay
+    this.#authorize = dependencies.authorize
   }
 
   async connect(): Promise<MetaConnection> {
-    const deviceCode = await this.#requestDeviceCode()
-    const verificationUrl = new URL(deviceCode.verification_uri)
-    verificationUrl.searchParams.set('user_code', deviceCode.user_code)
-
-    this.#showDeviceCode({
-      userCode: deviceCode.user_code,
-      verificationUri: deviceCode.verification_uri
+    const expectedState = randomBytes(32).toString('base64url')
+    const userAccessToken = await this.#authorize({
+      url: buildMetaAuthorizationUrl({ ...this.#config, state: expectedState }),
+      redirectUri: META_DESKTOP_REDIRECT_URI,
+      expectedState
     })
-    await this.#openExternal(verificationUrl.toString())
-
-    const userAccessToken = await this.#pollForAccessToken(deviceCode)
     const client = new GraphClient({
       graphVersion: this.#config.graphVersion,
       accessToken: userAccessToken,
       fetchImpl: this.#fetch
     })
-    const accounts = await client.requestJson<AccountsResponse>('/me/accounts', {
-      query: { fields: 'id,name,tasks,access_token,instagram_business_account' }
-    })
+    const [permissions, accounts] = await Promise.all([
+      client.requestJson<PermissionsResponse>('/me/permissions'),
+      client.requestJson<AccountsResponse>('/me/accounts', {
+        query: { fields: 'id,name,tasks,access_token,instagram_business_account' }
+      })
+    ])
+    const grantedPermissions = permissions.data
+      .filter(({ status }) => status === 'granted')
+      .map(({ permission }) => permission)
+    let pages = accounts.data
+
+    if (pages.length === 0 && grantedPermissions.includes('business_management')) {
+      const businesses = await client.requestJson<BusinessesResponse>('/me/businesses')
+      const businessPages = await Promise.all(
+        businesses.data.map(({ id }) =>
+          client.requestJson<AccountsResponse>(`/${id}/owned_pages`, {
+            query: { fields: 'id,name,tasks,access_token,instagram_business_account' }
+          })
+        )
+      )
+      pages = businessPages.flatMap(({ data }) => data)
+    }
 
     return {
       userAccessToken,
-      pages: accounts.data.map((page) => ({
+      grantedPermissions,
+      declinedPermissions: permissions.data
+        .filter(({ status }) => status !== 'granted')
+        .map(({ permission }) => permission),
+      pages: pages.map((page) => ({
         id: page.id,
         name: page.name,
         accessToken: page.access_token,
@@ -115,68 +129,5 @@ export class MetaAuthService {
         instagramAccountId: page.instagram_business_account?.id
       }))
     }
-  }
-
-  async #requestDeviceCode(): Promise<DeviceCode> {
-    const payload = await this.#postDeviceEndpoint<DeviceCode>('/device/login', {
-      access_token: `${this.#config.appId}|${this.#config.clientToken}`,
-      scope: META_SCOPES
-    })
-    if (
-      !payload.code ||
-      !payload.user_code ||
-      !payload.verification_uri ||
-      !Number.isFinite(payload.expires_in) ||
-      !Number.isFinite(payload.interval)
-    ) {
-      throw new Error('Meta Device Login returned an invalid device code')
-    }
-    return payload
-  }
-
-  async #pollForAccessToken(deviceCode: DeviceCode): Promise<string> {
-    const deadline = Date.now() + deviceCode.expires_in * 1_000
-    while (Date.now() < deadline) {
-      const response = await this.#fetch(
-        new URL(`${this.#config.graphVersion}/device/login_status`, 'https://graph.facebook.com/'),
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            access_token: `${this.#config.appId}|${this.#config.clientToken}`,
-            code: deviceCode.code
-          }),
-          signal: AbortSignal.timeout(30_000)
-        }
-      )
-      const payload = (await response.json().catch(() => null)) as DeviceLoginStatus | null
-
-      if (response.ok && payload?.access_token) return payload.access_token
-      if (payload?.error?.error_subcode === expiredCodeSubcode) {
-        throw new Error('Meta Device Login code expired')
-      }
-      if (payload?.error?.error_subcode !== pendingAuthorizationSubcode) {
-        throw new Error(`Meta Device Login polling failed (${response.status})`)
-      }
-      await this.#sleep(Math.max(deviceCode.interval, 5) * 1_000)
-    }
-    throw new Error('Meta Device Login code expired')
-  }
-
-  async #postDeviceEndpoint<T>(path: string, fields: Record<string, string>): Promise<T> {
-    const response = await this.#fetch(
-      new URL(`${this.#config.graphVersion}${path}`, 'https://graph.facebook.com/'),
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(fields),
-        signal: AbortSignal.timeout(30_000)
-      }
-    )
-    const payload = (await response.json().catch(() => null)) as T | null
-    if (!response.ok || !payload) {
-      throw new Error(`Meta Device Login request failed (${response.status})`)
-    }
-    return payload
   }
 }

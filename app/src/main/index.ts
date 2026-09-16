@@ -2,6 +2,12 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMainWindowOptions } from './window/createMainWindow'
+import { existsSync } from 'node:fs'
+import { authorizeMetaInElectron } from './meta/electronOAuthWindow'
+import { parseSpikeConfig, runMetaSpike } from './meta/spikeRunner'
+import { shouldQuitWhenAllWindowsClosed } from './runtimeMode'
+
+const isMetaSpike = process.argv.includes('--meta-spike')
 
 function createWindow(): void {
   const mainWindow = new BrowserWindow(createMainWindowOptions())
@@ -30,7 +36,7 @@ function createWindow(): void {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
@@ -40,6 +46,19 @@ app.whenReady().then(() => {
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
+
+  if (isMetaSpike) {
+    try {
+      if (existsSync('.env')) process.loadEnvFile('.env')
+      await runMetaSpike(parseSpikeConfig(process.env), authorizeMetaInElectron)
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : 'Meta spike failed')
+      process.exitCode = 1
+    } finally {
+      app.quit()
+    }
+    return
+  }
 
   // IPC test
   ipcMain.on('ping', () => console.log('pong'))
@@ -57,7 +76,7 @@ app.whenReady().then(() => {
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (shouldQuitWhenAllWindowsClosed(process.platform, isMetaSpike)) {
     app.quit()
   }
 })
