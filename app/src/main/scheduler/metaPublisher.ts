@@ -1,0 +1,79 @@
+import { stat } from 'node:fs/promises'
+import { safeStorage } from 'electron'
+import { z } from 'zod'
+import { FacebookAdapter } from '../meta/facebookAdapter'
+import { GraphClient } from '../meta/graphClient'
+import { InstagramAdapter } from '../meta/instagramAdapter'
+import type { ImportQueue } from '../import/importQueue'
+import type { Publisher } from './scheduler'
+
+const credentials = z.object({
+  graphVersion: z.string().regex(/^v\d+\.\d+$/),
+  pageToken: z.string().min(1),
+  userToken: z.string().min(1)
+})
+
+export function canStoreCredentials(): boolean {
+  return (
+    safeStorage.isEncryptionAvailable() &&
+    !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
+  )
+}
+
+export function encryptCredentials(value: z.infer<typeof credentials>): Buffer {
+  if (!canStoreCredentials()) throw new Error('Hệ điều hành chưa có kho lưu token an toàn.')
+  return safeStorage.encryptString(JSON.stringify(credentials.parse(value)))
+}
+
+export function metaPublisher(queue: ImportQueue, channelId: string): Publisher | null {
+  const encrypted = queue.credentials(channelId)
+  if (!encrypted || !canStoreCredentials()) return null
+  let account: z.infer<typeof credentials>
+  try {
+    account = credentials.parse(JSON.parse(safeStorage.decryptString(encrypted)))
+  } catch {
+    return null
+  }
+  const targetId = channelId.split(':')[1]
+  if (!/^\d+$/.test(targetId ?? '')) return null
+  const client = new GraphClient({
+    graphVersion: account.graphVersion,
+    accessToken: account.pageToken,
+    timeoutMs: 120_000
+  })
+  if (channelId.startsWith('facebook:')) {
+    const facebook = new FacebookAdapter(client)
+    return {
+      async publish(item) {
+        await assertVideo(item.videoPath)
+        return (await facebook.publishReel({ ...item, pageId: targetId })).remotePostId
+      },
+      async comment(postId, message) {
+        return (await facebook.publishComment(postId, message)).remoteCommentId
+      }
+    }
+  }
+  if (!channelId.startsWith('instagram:')) return null
+  const instagram = new InstagramAdapter(client, { pollIntervalMs: 10_000, maxPollAttempts: 30 })
+  const comments = new InstagramAdapter(
+    new GraphClient({
+      graphVersion: account.graphVersion,
+      accessToken: account.userToken
+    })
+  )
+  return {
+    async publish(item) {
+      await assertVideo(item.videoPath)
+      return (await instagram.publishReel({ ...item, instagramAccountId: targetId })).remotePostId
+    },
+    async comment(postId, message) {
+      return (await comments.publishComment(postId, message)).remoteCommentId
+    }
+  }
+}
+
+async function assertVideo(path: string): Promise<void> {
+  if (!(await stat(path).catch(() => null))?.isFile()) {
+    throw new Error('Không tìm thấy file video ở đường dẫn đã lưu.')
+  }
+}

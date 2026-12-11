@@ -8,8 +8,12 @@ import { parseSpikeConfig, runMetaSpike } from './meta/spikeRunner'
 import { shouldQuitWhenAllWindowsClosed } from './runtimeMode'
 import { ImportQueue } from './import/importQueue'
 import { registerImport } from './import/registerImport'
+import { Scheduler } from './scheduler/scheduler'
+import { metaPublisher } from './scheduler/metaPublisher'
 
 const isMetaSpike = process.argv.includes('--meta-spike')
+const primaryInstance = isMetaSpike || app.requestSingleInstanceLock()
+if (!primaryInstance) app.quit()
 let workspaceWindow: BrowserWindow | null = null
 
 function createWindow(): void {
@@ -44,6 +48,7 @@ function createWindow(): void {
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(async () => {
+  if (!primaryInstance) return
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
 
@@ -70,7 +75,28 @@ app.whenReady().then(async () => {
   if (existsSync('.env')) process.loadEnvFile('.env')
   const queue = new ImportQueue(join(app.getPath('userData'), 'import-queue.sqlite'))
   registerImport(queue, () => workspaceWindow)
-  app.once('will-quit', () => queue.close())
+  const scheduler = new Scheduler(queue, (id) => metaPublisher(queue, id))
+  scheduler.start()
+  let stopped = false
+  let stopping = false
+  app.on('before-quit', (event) => {
+    if (stopped) return
+    event.preventDefault()
+    if (stopping) return
+    stopping = true
+    void scheduler
+      .stop()
+      .catch(() => console.error('Scheduler shutdown failed'))
+      .finally(() => {
+        queue.close()
+        stopped = true
+        app.quit()
+      })
+  })
+  app.on('second-instance', () => {
+    if (workspaceWindow?.isMinimized()) workspaceWindow.restore()
+    workspaceWindow?.focus()
+  })
 
   createWindow()
 

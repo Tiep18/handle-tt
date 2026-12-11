@@ -11,7 +11,13 @@ import {
   Tag,
   Typography
 } from 'antd'
-import type { Channel, ImportPreview, ImportRow, QueueItem } from '../../shared/importTypes'
+import type {
+  Channel,
+  ImportPreview,
+  ImportRow,
+  QueueItem,
+  SchedulerSettings
+} from '../../shared/importTypes'
 import './assets/workspace.css'
 
 const time = new Intl.DateTimeFormat('vi-VN', {
@@ -20,9 +26,21 @@ const time = new Intl.DateTimeFormat('vi-VN', {
   timeZone: 'Asia/Ho_Chi_Minh'
 })
 
+const states: Record<QueueItem['state'], [string, string]> = {
+  scheduled: ['Chờ đến giờ', 'default'],
+  publishing: ['Đang đăng Reel', 'processing'],
+  comment_pending: ['Chờ bình luận', 'processing'],
+  commenting: ['Đang bình luận', 'processing'],
+  completed: ['Hoàn tất', 'success'],
+  comment_failed: ['Lỗi bình luận', 'error'],
+  review: ['Cần kiểm tra Reel', 'warning'],
+  comment_review: ['Cần kiểm tra bình luận', 'warning']
+}
+
 function App(): React.JSX.Element {
   const [channels, setChannels] = useState<Channel[]>([])
   const [queue, setQueue] = useState<QueueItem[]>([])
+  const [scheduler, setScheduler] = useState<SchedulerSettings | null>(null)
   const [defaults, setDefaults] = useState<string[]>([])
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [overrides, setOverrides] = useState<Record<number, string[]>>({})
@@ -42,12 +60,13 @@ function App(): React.JSX.Element {
 
   useEffect(() => {
     let active = true
-    void Promise.all([window.api.channels(), window.api.queue()])
-      .then(([known, items]) => {
+    void Promise.all([window.api.channels(), window.api.queue(), window.api.scheduler()])
+      .then(([known, items, settings]) => {
         if (!active) return
         setChannels(known)
         setDefaults(known.map(({ id }) => id))
         setQueue(items)
+        setScheduler(settings)
       })
       .catch((reason) => {
         if (active) showError(reason)
@@ -55,8 +74,19 @@ function App(): React.JSX.Element {
       .finally(() => {
         if (active) setBusy(false)
       })
+    const timer = setInterval(() => {
+      void window.api
+        .queue()
+        .then((items) => {
+          if (active) setQueue(items)
+        })
+        .catch((reason) => {
+          if (active) showError(reason)
+        })
+    }, 5000)
     return () => {
       active = false
+      clearInterval(timer)
     }
   }, [])
 
@@ -102,6 +132,7 @@ function App(): React.JSX.Element {
               void perform(async () => {
                 const known = await window.api.connect()
                 setChannels(known)
+                setScheduler(await window.api.scheduler())
                 setDefaults((current) => (current.length ? current : known.map(({ id }) => id)))
               })
             }
@@ -257,8 +288,29 @@ function App(): React.JSX.Element {
         >
           <Alert
             type="info"
-            title="Lịch đã lưu trên máy. Tự động đăng chưa được bật trong bản này."
+            title={
+              scheduler?.enabled ? 'Tự động đăng khi ứng dụng đang mở.' : 'Tự động đăng đang tắt.'
+            }
+            description={
+              !scheduler?.connectedChannels
+                ? 'Kết nối lại Meta để lưu quyền đăng cho các kênh.'
+                : 'Bài lỡ giờ sẽ được dời sang khung trống kế tiếp của kênh.'
+            }
             showIcon
+            action={
+              <Button
+                disabled={
+                  busy || !scheduler || (!scheduler.enabled && !scheduler.connectedChannels)
+                }
+                onClick={() =>
+                  void perform(async () => {
+                    setScheduler(await window.api.setScheduler(!scheduler?.enabled))
+                  })
+                }
+              >
+                {scheduler?.enabled ? 'Tạm dừng tự động đăng' : 'Bật tự động đăng'}
+              </Button>
+            }
           />
           <Table<QueueItem>
             size="small"
@@ -283,7 +335,41 @@ function App(): React.JSX.Element {
                 dataIndex: 'videoPath',
                 render: (value: string) => value.split(/[\\/]/).at(-1)
               },
-              { title: 'Caption', dataIndex: 'caption', ellipsis: true }
+              { title: 'Caption', dataIndex: 'caption', ellipsis: true },
+              {
+                title: 'Trạng thái',
+                width: 260,
+                render: (_, item) => {
+                  const [label, color] = states[item.state]
+                  return (
+                    <Space orientation="vertical" size={2}>
+                      <Tag color={color}>{label}</Tag>
+                      {item.error && (
+                        <Typography.Text type="secondary">{item.error}</Typography.Text>
+                      )}
+                      {item.remotePostId && (
+                        <Typography.Text type="secondary" copyable={{ text: item.remotePostId }}>
+                          Reel {item.remotePostId}
+                        </Typography.Text>
+                      )}
+                      {item.state === 'comment_failed' && (
+                        <Button
+                          size="small"
+                          disabled={busy || !scheduler?.enabled}
+                          onClick={() =>
+                            void perform(async () => {
+                              await window.api.retryComment(item.id)
+                              setQueue(await window.api.queue())
+                            })
+                          }
+                        >
+                          Thử lại bình luận
+                        </Button>
+                      )}
+                    </Space>
+                  )
+                }
+              }
             ]}
           />
         </Card>

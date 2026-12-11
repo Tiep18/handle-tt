@@ -26,6 +26,25 @@ export interface QueueItem {
   caption: string
   comment: string
   scheduledAt: string
+  state: QueueState
+  remotePostId: string | null
+  remoteCommentId: string | null
+  error: string | null
+}
+
+export type QueueState =
+  | 'scheduled'
+  | 'publishing'
+  | 'comment_pending'
+  | 'commenting'
+  | 'completed'
+  | 'comment_failed'
+  | 'review'
+  | 'comment_review'
+
+export interface SchedulerSettings {
+  enabled: boolean
+  connectedChannels: number
 }
 
 export interface ImportApi {
@@ -38,4 +57,7 @@ export interface ImportApi {
     rows: { rowNumber: number; channelIds: string[] }[]
   }): Promise<number>
   queue(): Promise<QueueItem[]>
+  scheduler(): Promise<SchedulerSettings>
+  setScheduler(enabled: boolean): Promise<SchedulerSettings>
+  retryComment(id: number): Promise<void>
 }

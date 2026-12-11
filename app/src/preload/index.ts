@@ -6,7 +6,10 @@ const api: ImportApi = {
   connect: () => ipcRenderer.invoke('import:connect'),
   preview: () => ipcRenderer.invoke('import:preview'),
   save: (input) => ipcRenderer.invoke('import:save', input),
-  queue: () => ipcRenderer.invoke('import:queue')
+  queue: () => ipcRenderer.invoke('import:queue'),
+  scheduler: () => ipcRenderer.invoke('import:scheduler'),
+  setScheduler: (enabled) => ipcRenderer.invoke('import:setScheduler', enabled),
+  retryComment: (id) => ipcRenderer.invoke('import:retryComment', id)
 }
 
 contextBridge.exposeInMainWorld('api', api)

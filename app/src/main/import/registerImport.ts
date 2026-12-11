@@ -7,6 +7,7 @@ import { authorizeMetaInElectron } from '../meta/electronOAuthWindow'
 import type { Channel, ImportPreview } from '../../shared/importTypes'
 import { ImportQueue } from './importQueue'
 import { maxImportRows, readImport } from './readImport'
+import { canStoreCredentials, encryptCredentials } from '../scheduler/metaPublisher'
 
 const selection = z.object({
   id: z.uuid(),
@@ -51,6 +52,24 @@ export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindo
 
   register('channels', () => queue.channels())
   register('queue', () => queue.list())
+  const schedulerSettings = (): { enabled: boolean; connectedChannels: number } => ({
+    enabled: queue.schedulerEnabled(),
+    connectedChannels: queue.connectedChannels()
+  })
+  register('scheduler', schedulerSettings)
+  register('setScheduler', (_window, input) => {
+    const enabled = z.boolean().parse(input)
+    if (enabled && (!canStoreCredentials() || !queue.connectedChannels())) {
+      throw new Error('Kết nối lại Meta để cấp quyền đăng bài trước khi bật lịch.')
+    }
+    queue.setSchedulerEnabled(enabled)
+    return schedulerSettings()
+  })
+  register('retryComment', (_window, input) => {
+    if (!queue.retryComment(z.number().int().positive().parse(input))) {
+      throw new Error('Bình luận này không còn ở trạng thái có thể thử lại.')
+    }
+  })
   register('connect', () =>
     exclusive(async () => {
       const {
@@ -61,23 +80,34 @@ export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindo
       if (!appId || !configId || !graphVersion || !/^v\d+\.\d+$/.test(graphVersion)) {
         throw new Error('Kiểm tra META_APP_ID, META_CONFIG_ID và META_GRAPH_VERSION trong .env.')
       }
-      const { pages } = await new MetaAuthService(
+      if (!canStoreCredentials()) throw new Error('Hệ điều hành chưa có kho lưu token an toàn.')
+      const { pages, userAccessToken } = await new MetaAuthService(
         { appId, configId, graphVersion },
         { authorize: authorizeMetaInElectron }
       ).connect()
       const channels: Channel[] = []
+      const credentials = new Map<string, Buffer>()
       for (const page of pages) {
+        if (!page.accessToken) continue
+        const encrypted = encryptCredentials({
+          graphVersion,
+          pageToken: page.accessToken,
+          userToken: userAccessToken
+        })
+        credentials.set(`facebook:${page.id}`, encrypted)
         channels.push({ id: `facebook:${page.id}`, name: page.name, platform: 'facebook' })
-        if (page.instagramAccountId)
+        if (page.instagramAccountId) {
+          credentials.set(`instagram:${page.instagramAccountId}`, encrypted)
           channels.push({
             id: `instagram:${page.instagramAccountId}`,
             name: `Instagram · ${page.name}`,
             platform: 'instagram'
           })
+        }
       }
       if (!channels.length)
         throw new Error('Meta chưa trả về kênh nào. Kiểm tra quyền và Trang đã chọn.')
-      queue.saveChannels(channels)
+      queue.saveChannels(channels, credentials)
       return queue.channels()
     })
   )
