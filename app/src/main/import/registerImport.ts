@@ -7,6 +7,7 @@ import { authorizeMetaInElectron } from '../meta/electronOAuthWindow'
 import type { Channel, ImportPreview } from '../../shared/importTypes'
 import { ImportQueue } from './importQueue'
 import { maxImportRows, readImport } from './readImport'
+import { channelScheduleSchema } from './channelSchedule'
 import { canStoreCredentials, encryptCredentials } from '../scheduler/metaPublisher'
 
 const selection = z.object({
@@ -52,6 +53,26 @@ export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindo
 
   register('channels', () => queue.channels())
   register('queue', () => queue.list())
+  register('channelSchedule', (_window, input) =>
+    queue.channelSchedule(z.string().max(128).parse(input))
+  )
+  register('setChannelSchedule', (_window, input) => {
+    const { id, settings } = z
+      .object({ id: z.string().max(128), settings: channelScheduleSchema })
+      .parse(input)
+    return queue.setChannelSchedule(id, settings)
+  })
+  register('moveScheduled', (_window, input) => {
+    const { id, scheduledAt } = z
+      .object({ id: z.number().int().positive(), scheduledAt: z.iso.datetime() })
+      .parse(input)
+    queue.moveScheduled(id, scheduledAt)
+  })
+  register('cancelScheduled', (_window, input) => {
+    if (!queue.cancelScheduled(z.number().int().positive().parse(input))) {
+      throw new Error('Chỉ có thể hủy bài đang chờ.')
+    }
+  })
   const schedulerSettings = (): { enabled: boolean; connectedChannels: number } => ({
     enabled: queue.schedulerEnabled(),
     connectedChannels: queue.connectedChannels()

@@ -17,7 +17,7 @@ The application is local-only. It has no cloud backend and no cloud media storag
 ## 2. Goals
 
 - Connect multiple Facebook Pages and Instagram Professional accounts owned or managed by the user.
-- Import prepared videos, captions, product URLs, and comments from Excel.
+- Import video filenames, prepared captions and comments with affiliate links from Excel.
 - Keep video files in their existing local folder without duplicating them.
 - Suggest default destination channels while allowing per-record overrides.
 - Maintain an independent automatic queue and schedule for every channel.
@@ -46,8 +46,7 @@ The application is local-only. It has no cloud backend and no cloud media storag
 - Videos are already fully edited before import.
 - Video files are stored in a folder on the user's computer.
 - Content metadata is imported from Excel.
-- Caption, affiliate product URL, and the first comment are prepared before import.
-- The affiliate product URL is stored in its own Excel column even if it appears in the comment.
+- Caption and first comment are prepared before import. The affiliate URL is included in the comment when needed.
 - One comment value is shared by Facebook and Instagram.
 - A record may target one or more channels.
 - Each channel has an independent queue and schedule.
@@ -182,7 +181,7 @@ A filterable Ant Design table shows:
 
 - Thumbnail and filename.
 - Reference ID.
-- Caption, product URL, and comment.
+- Caption and comment, including the affiliate link when provided.
 - Selected channels.
 - File-health status.
 - Scheduled time per channel.
@@ -220,15 +219,11 @@ Dragging inside the queue changes priority and recalculates only that channel. D
 
 | Column | Required | Purpose |
 |---|---:|---|
-| `reference_id` | Yes | User-controlled unique record identifier. |
-| `video_file` | Yes | Filename or path relative to the selected video root. |
+| `video_filename` | Yes | MP4 filename in the selected video folder, for example `product-001.mp4`. |
 | `caption` | Yes | Prepared post caption. |
-| `product_url` | Yes | Affiliate URL stored separately for validation and management. |
-| `comment` | Yes | First comment published after the video. Shared by both platforms. |
-| `channels` | No | Comma-separated channel identifiers or aliases. Blank uses defaults. |
-| `priority` | No | Integer priority. Higher values are queued first; equal values preserve import order. |
+| `comment` | Yes, may be empty | Prepared first comment, including the affiliate URL, shared by the selected platforms. |
 
-The workbook does not contain scheduled dates or times. Scheduling occurs after import.
+The first worksheet uses these three headers. Channel selection and scheduling take place in the app after validation.
 
 ### 9.2 Folder resolution
 
@@ -242,35 +237,27 @@ affiliate-batch/
     └── product-002.mp4
 ```
 
-`video_file` may contain `videos/product-001.mp4`. Absolute paths are rejected by default in the import contract to keep workbooks portable. The application resolves the path against the video root selected for that import.
+Select `videos/` as the video root and put `product-001.mp4` in `video_filename`. The app resolves the filename within that folder and rejects directory components and paths resolving outside it.
 
 ### 9.3 Import flow
 
-1. Select the workbook.
-2. Select the batch's video root folder.
-3. Map columns when headers do not match the standard names.
-4. Validate every row without creating queue entries.
-5. Display a preview with row-level errors and warnings.
-6. Confirm or override default destination channels.
-7. Import valid rows as content items.
-8. Create one publication per selected channel.
-9. Calculate future slots for affected channel queues.
+1. Choose default destination channels for the whole workbook.
+2. Select the workbook and the video folder.
+3. Review row-level errors and warnings in the preview.
+4. Change the selected channels or skip individual rows.
+5. Confirm valid rows and accept any video warnings. The app creates one queue item per selected channel and assigns future slots.
 
 Importing never triggers immediate publication.
 
 ### 9.4 Validation
 
-- Required values are present.
-- Reference ID is unique.
+- The three headers are present in the first sheet and each accepted row has a filename and caption.
 - Resolved video remains inside the selected root folder.
 - File exists and is readable.
 - File signature and media type are accepted.
-- Video satisfies known platform limits.
-- Product URL uses an accepted HTTP or HTTPS scheme.
-- Product URL appears in the supplied comment; absence is a warning, not an automatic rewrite.
-- Caption and comment fit platform limits.
-- Selected channels exist, are enabled, and are connected.
-- Duplicate file fingerprints and duplicate source records are reported before confirmation.
+- The app warns when the video ratio differs from 9:16 or FFprobe cannot verify it.
+- The caption has at most 2,200 characters. The app passes the prepared comment, including any affiliate link, as supplied.
+- Selected channels must exist. Publication additionally requires Meta authorization.
 
 ## 10. Domain Model
 
@@ -279,7 +266,7 @@ Importing never triggers immediate publication.
 - `MetaConnection`: one authenticated Meta identity.
 - `Channel`: one Facebook Page or Instagram Professional account.
 - `ImportBatch`: source workbook, video root, counts, and validation summary.
-- `ContentItem`: common video, caption, product URL, and comment.
+- `ContentItem`: common video, caption and prepared comment.
 - `Publication`: channel-specific attempt to publish a content item.
 - `ScheduleProfile`: time zone, active weekdays, slots, and exceptions.
 - `PublishAttempt`: one API attempt with sanitized request context and outcome.
@@ -298,6 +285,8 @@ Importing never triggers immediate publication.
 ## 11. Automatic Scheduling
 
 Each channel owns one schedule profile and one independent queue.
+
+The current implementation uses Vietnam time (UTC+07). Each channel can choose active weekdays, fixed daily times and its own pause flag. Defaults are every day at 09:00, 12:00 and 19:00. Changing a profile recalculates its waiting automatic items. Manually moved items retain their assigned times until they are moved again, cancelled, or miss their slot. Cancelled items remain in history and release their slot. An already claimed operation can finish after pause.
 
 ### 11.1 Slot generation
 
@@ -400,7 +389,7 @@ Success means the official API returns a media ID and the Reel appears on the te
 - A comment failure does not change a successful post into a failed post.
 - A failed comment can be retried independently.
 - The UI distinguishes `post published / comment failed` from full success.
-- The application warns when the product URL is absent from the comment.
+- The application uses the prepared comment without adding or rewriting a product URL.
 - The application never mass-rewrites disclosure language.
 - The user remains responsible for platform disclosure, affiliate-program, and content-policy compliance.
 

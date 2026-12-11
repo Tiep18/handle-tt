@@ -1,24 +1,17 @@
 import { DatabaseSync } from 'node:sqlite'
-import type { Channel, QueueItem, QueueState } from '../../shared/importTypes'
+import type { Channel, ChannelSchedule, QueueItem, QueueState } from '../../shared/importTypes'
+import { channelScheduleSchema, defaultSchedule, nextSlot } from './channelSchedule'
 
 type Entry = Pick<QueueItem, 'videoPath' | 'caption' | 'comment'> & { channelIds: string[] }
-const hours = [9, 12, 19]
-const dayMs = 86_400_000
-const offsetMs = 7 * 3_600_000
 const queueColumns =
-  'id, channelId, videoPath, caption, comment, scheduledAt, state, remotePostId, remoteCommentId, error'
+  'id, channelId, videoPath, caption, comment, scheduledAt, state, remotePostId, remoteCommentId, error, locked'
 export const missedGraceMs = 60_000
 
-function nextSlot(afterMs: number, occupied: Set<string>): string {
-  const localDay = Math.floor((afterMs + offsetMs) / dayMs) * dayMs
-  for (let day = localDay; ; day += dayMs) {
-    for (const hour of hours) {
-      const slot = day + hour * 3_600_000 - offsetMs
-      if (slot <= afterMs) continue
-      const timestamp = new Date(slot).toISOString()
-      if (!occupied.has(timestamp)) return timestamp
-    }
-  }
+function decodeRows(rows: unknown): QueueItem[] {
+  return (rows as Array<Omit<QueueItem, 'locked'> & { locked: number }>).map((row) => ({
+    ...row,
+    locked: row.locked === 1
+  }))
 }
 
 export class ImportQueue {
@@ -58,7 +51,30 @@ export class ImportQueue {
         CREATE TABLE IF NOT EXISTS channel_credentials (
           channelId TEXT PRIMARY KEY REFERENCES import_channels(id), encrypted BLOB NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS channel_schedules (
+          channelId TEXT PRIMARY KEY REFERENCES import_channels(id),
+          weekdays TEXT NOT NULL, times TEXT NOT NULL, paused INTEGER NOT NULL
+        );
       `)
+      if (!columns.has('locked')) {
+        this.db.exec(`
+          CREATE TABLE import_queue_v2 (
+            id INTEGER PRIMARY KEY, batchId TEXT NOT NULL REFERENCES import_batches(id),
+            channelId TEXT NOT NULL REFERENCES import_channels(id), videoPath TEXT NOT NULL,
+            caption TEXT NOT NULL, comment TEXT NOT NULL, scheduledAt TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'scheduled', remotePostId TEXT, remoteCommentId TEXT,
+            error TEXT, locked INTEGER NOT NULL DEFAULT 0
+          );
+          INSERT INTO import_queue_v2 (id, batchId, channelId, videoPath, caption, comment,
+              scheduledAt, state, remotePostId, remoteCommentId, error)
+            SELECT id, batchId, channelId, videoPath, caption, comment,
+              scheduledAt, state, remotePostId, remoteCommentId, error FROM import_queue;
+          DROP TABLE import_queue;
+          ALTER TABLE import_queue_v2 RENAME TO import_queue;
+          CREATE UNIQUE INDEX import_queue_slot ON import_queue(channelId, scheduledAt)
+            WHERE state <> 'cancelled';
+        `)
+      }
     })
   }
 
@@ -90,9 +106,99 @@ export class ImportQueue {
   }
 
   list(): QueueItem[] {
-    return this.db
-      .prepare(`SELECT ${queueColumns} FROM import_queue ORDER BY scheduledAt, id`)
-      .all() as unknown as QueueItem[]
+    return decodeRows(
+      this.db.prepare(`SELECT ${queueColumns} FROM import_queue ORDER BY scheduledAt, id`).all()
+    )
+  }
+
+  channelSchedule(id: string): ChannelSchedule {
+    const row = this.db
+      .prepare('SELECT weekdays, times, paused FROM channel_schedules WHERE channelId = ?')
+      .get(id) as { weekdays: string; times: string; paused: number } | undefined
+    return row
+      ? channelScheduleSchema.parse({
+          weekdays: JSON.parse(row.weekdays),
+          times: JSON.parse(row.times),
+          paused: row.paused === 1
+        })
+      : structuredClone(defaultSchedule)
+  }
+
+  setChannelSchedule(id: string, input: ChannelSchedule, now = new Date()): ChannelSchedule {
+    const settings = channelScheduleSchema.parse(input)
+    settings.weekdays = [...new Set(settings.weekdays)].sort((a, b) => a - b)
+    settings.times = [...new Set(settings.times)].sort()
+    return this.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM import_channels WHERE id = ?').get(id)) {
+        throw new Error('Kênh đã chọn không tồn tại.')
+      }
+      const previous = this.channelSchedule(id)
+      this.db
+        .prepare('INSERT OR REPLACE INTO channel_schedules VALUES (?, ?, ?, ?)')
+        .run(
+          id,
+          JSON.stringify(settings.weekdays),
+          JSON.stringify(settings.times),
+          Number(settings.paused)
+        )
+      const changed =
+        String(previous.weekdays) !== String(settings.weekdays) ||
+        String(previous.times) !== String(settings.times)
+      if (changed) this.reflowChannel(id, now, settings)
+      else if (previous.paused && !settings.paused) this.moveMissed(now, id)
+      return settings
+    })
+  }
+
+  private reflowChannel(id: string, now: Date, settings: ChannelSchedule): void {
+    const active = this.list().filter((item) => item.channelId === id && item.state !== 'cancelled')
+    const mutable = active.filter((item) => item.state === 'scheduled' && !item.locked)
+    const occupied = new Set(
+      active
+        .filter((item) => item.state !== 'scheduled' || item.locked)
+        .map((item) => item.scheduledAt)
+    )
+    const move = this.db.prepare('UPDATE import_queue SET scheduledAt = ? WHERE id = ?')
+    for (const item of mutable) move.run(`reflow:${item.id}`, item.id)
+    for (const item of mutable) {
+      const slot = nextSlot(now.getTime(), occupied, settings)
+      move.run(slot, item.id)
+      occupied.add(slot)
+    }
+  }
+
+  moveScheduled(id: number, scheduledAt: string, now = new Date()): void {
+    const instant = new Date(scheduledAt)
+    if (
+      !Number.isFinite(instant.getTime()) ||
+      instant.getTime() <= now.getTime() ||
+      instant.getUTCSeconds() !== 0 ||
+      instant.getUTCMilliseconds() !== 0
+    ) {
+      throw new Error('Chọn thời gian trong tương lai theo phút.')
+    }
+    this.transaction(() => {
+      const target = this.db
+        .prepare("SELECT channelId FROM import_queue WHERE id = ? AND state = 'scheduled'")
+        .get(id)
+      if (!target) throw new Error('Chỉ có thể dời bài đang chờ.')
+      const slot = instant.toISOString()
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM import_queue WHERE channelId = ? AND scheduledAt = ? AND id <> ? AND state <> 'cancelled'"
+          )
+          .get(target.channelId as string, slot, id)
+      )
+        throw new Error('Kênh đã có bài ở giờ này.')
+      this.db
+        .prepare('UPDATE import_queue SET scheduledAt = ?, locked = 1 WHERE id = ?')
+        .run(slot, id)
+    })
+  }
+
+  cancelScheduled(id: number): boolean {
+    return this.transition(id, 'scheduled', 'cancelled')
   }
 
   credentials(channelId: string): Buffer | null {
@@ -126,40 +232,60 @@ export class ImportQueue {
   }
 
   rescheduleMissed(now: Date): number {
-    return this.transaction(() => {
-      const rows = this.list()
-      const cutoff = new Date(now.getTime() - missedGraceMs).toISOString()
-      const slots = new Map<string, Set<string>>()
-      const move = this.db.prepare('UPDATE import_queue SET scheduledAt = ? WHERE id = ?')
-      for (const row of rows) {
-        if (!slots.has(row.channelId)) slots.set(row.channelId, new Set())
-        slots.get(row.channelId)!.add(row.scheduledAt)
-      }
-      let count = 0
-      for (const row of rows) {
-        if (row.state !== 'scheduled' || row.scheduledAt >= cutoff) continue
-        const occupied = slots.get(row.channelId)!
-        const slot = nextSlot(now.getTime(), occupied)
-        move.run(slot, row.id)
-        occupied.add(slot)
-        count++
-      }
-      return count
-    })
+    return this.transaction(() => this.moveMissed(now))
+  }
+
+  private moveMissed(now: Date, channelId?: string): number {
+    const rows = this.list().filter(
+      (item) => item.state !== 'cancelled' && (!channelId || item.channelId === channelId)
+    )
+    const cutoff = new Date(now.getTime() - missedGraceMs).toISOString()
+    const slots = new Map<string, Set<string>>()
+    const move = this.db.prepare('UPDATE import_queue SET scheduledAt = ?, locked = 0 WHERE id = ?')
+    const schedules = new Map<string, ChannelSchedule>()
+    for (const row of rows) {
+      if (!slots.has(row.channelId)) slots.set(row.channelId, new Set())
+      slots.get(row.channelId)!.add(row.scheduledAt)
+    }
+    let count = 0
+    for (const row of rows) {
+      if (row.state !== 'scheduled' || row.scheduledAt >= cutoff) continue
+      if (!schedules.has(row.channelId))
+        schedules.set(row.channelId, this.channelSchedule(row.channelId))
+      const schedule = schedules.get(row.channelId)!
+      if (schedule.paused) continue
+      const occupied = slots.get(row.channelId)!
+      const slot = nextSlot(now.getTime(), occupied, schedule)
+      move.run(slot, row.id)
+      occupied.add(slot)
+      count++
+    }
+    return count
   }
 
   due(now: Date): QueueItem[] {
-    return this.db
-      .prepare(
-        `SELECT ${queueColumns} FROM import_queue
-      WHERE (state = 'scheduled' AND scheduledAt <= ?) OR state = 'comment_pending'
+    return decodeRows(
+      this.db
+        .prepare(
+          `SELECT ${queueColumns} FROM import_queue
+      WHERE ((state = 'scheduled' AND scheduledAt <= ?) OR state = 'comment_pending')
+        AND channelId NOT IN (SELECT channelId FROM channel_schedules WHERE paused = 1)
       ORDER BY scheduledAt, id`
-      )
-      .all(now.toISOString()) as unknown as QueueItem[]
+        )
+        .all(now.toISOString())
+    )
   }
 
   claim(id: number, state: 'scheduled' | 'comment_pending'): boolean {
-    return this.transition(id, state, state === 'scheduled' ? 'publishing' : 'commenting')
+    return (
+      this.db
+        .prepare(
+          `UPDATE import_queue SET state = ?, error = NULL
+      WHERE id = ? AND state = ?
+        AND channelId NOT IN (SELECT channelId FROM channel_schedules WHERE paused = 1)`
+        )
+        .run(state === 'scheduled' ? 'publishing' : 'commenting', id, state).changes === 1
+    )
   }
 
   recordReel(id: number, postId: string, hasComment: boolean): void {
@@ -204,8 +330,10 @@ export class ImportQueue {
         .get(batchId) as { count: number } | undefined
       if (existing) return existing.count
       const slots = new Map(this.channels().map(({ id }) => [id, new Set<string>()]))
+      const schedules = new Map<string, ChannelSchedule>()
       for (const row of this.list()) {
-        if (row.scheduledAt > now.toISOString()) slots.get(row.channelId)?.add(row.scheduledAt)
+        if (row.state !== 'cancelled' && row.scheduledAt > now.toISOString())
+          slots.get(row.channelId)?.add(row.scheduledAt)
       }
       const count = rows.reduce((total, row) => total + new Set(row.channelIds).size, 0)
       this.db.prepare('INSERT INTO import_batches VALUES (?, ?)').run(batchId, count)
@@ -216,7 +344,8 @@ export class ImportQueue {
         for (const channelId of new Set(row.channelIds)) {
           const occupied = slots.get(channelId)
           if (!occupied) throw new Error('Kênh đã chọn không tồn tại.')
-          const scheduledAt = nextSlot(now.getTime(), occupied)
+          if (!schedules.has(channelId)) schedules.set(channelId, this.channelSchedule(channelId))
+          const scheduledAt = nextSlot(now.getTime(), occupied, schedules.get(channelId)!)
           insert.run(batchId, channelId, row.videoPath, row.caption, row.comment, scheduledAt)
           occupied.add(scheduledAt)
         }

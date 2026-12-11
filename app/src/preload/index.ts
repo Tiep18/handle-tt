@@ -9,7 +9,13 @@ const api: ImportApi = {
   queue: () => ipcRenderer.invoke('import:queue'),
   scheduler: () => ipcRenderer.invoke('import:scheduler'),
   setScheduler: (enabled) => ipcRenderer.invoke('import:setScheduler', enabled),
-  retryComment: (id) => ipcRenderer.invoke('import:retryComment', id)
+  retryComment: (id) => ipcRenderer.invoke('import:retryComment', id),
+  channelSchedule: (id) => ipcRenderer.invoke('import:channelSchedule', id),
+  setChannelSchedule: (id, settings) =>
+    ipcRenderer.invoke('import:setChannelSchedule', { id, settings }),
+  moveScheduled: (id, scheduledAt) =>
+    ipcRenderer.invoke('import:moveScheduled', { id, scheduledAt }),
+  cancelScheduled: (id) => ipcRenderer.invoke('import:cancelScheduled', id)
 }
 
 contextBridge.exposeInMainWorld('api', api)

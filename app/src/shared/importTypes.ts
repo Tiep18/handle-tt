@@ -26,6 +26,7 @@ export interface QueueItem {
   caption: string
   comment: string
   scheduledAt: string
+  locked: boolean
   state: QueueState
   remotePostId: string | null
   remoteCommentId: string | null
@@ -41,6 +42,13 @@ export type QueueState =
   | 'comment_failed'
   | 'review'
   | 'comment_review'
+  | 'cancelled'
+
+export interface ChannelSchedule {
+  weekdays: number[]
+  times: string[]
+  paused: boolean
+}
 
 export interface SchedulerSettings {
   enabled: boolean
@@ -60,4 +68,8 @@ export interface ImportApi {
   scheduler(): Promise<SchedulerSettings>
   setScheduler(enabled: boolean): Promise<SchedulerSettings>
   retryComment(id: number): Promise<void>
+  channelSchedule(id: string): Promise<ChannelSchedule>
+  setChannelSchedule(id: string, settings: ChannelSchedule): Promise<ChannelSchedule>
+  moveScheduled(id: number, scheduledAt: string): Promise<void>
+  cancelScheduled(id: number): Promise<void>
 }

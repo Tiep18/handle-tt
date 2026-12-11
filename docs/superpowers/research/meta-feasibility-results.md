@@ -1,53 +1,27 @@
 # Meta Feasibility Gate Results
 
-**Date:** 2026-09-15
+**Updated:** 2026-12-11
 
-**Graph API version:** v26.0
+**Graph API:** v26.0 for Graph requests, v27.0 Facebook upload URL returned by Meta.
 
-**Verdict:** BLOCKED — live validation inputs have not yet been supplied
+**Result:** API verification passed. Manual visibility and exact-once checks on both platforms remain open.
 
-## Scope
+Facebook Login for Business succeeded in the Windows Electron app. The app uses a configuration ID and intercepts the registered HTTPS loopback callback. Page discovery uses `/me/accounts` and can fall back to Business Portfolio discovery when the token includes `business_management`.
 
-This gate validates Facebook Device Login from a Windows desktop app, discovery of a managed Facebook Page and its linked Instagram Professional account, direct upload of one local video to each platform, publication, and creation of one prepared top-level comment on each resulting post.
+## Live API evidence
 
-No credentials, access tokens, video content, or user data are recorded in this report.
+| Platform | Reel | Top-level comment ID |
+|---|---|---|
+| Facebook | [122133197115026257](https://www.facebook.com/reel/122133197115026257) | `122133197115026257_1238722585481169` |
+| Instagram | `17921771073498754` | `17896972269685218` |
 
-## Official API Evidence
+The test used a local H.264/AAC MP4, 1080×1920, approximately 52 seconds. Facebook publication and its comment were verified across separate runs using the same Reel. Instagram resumable upload, publication and creation of a top-level comment returned successful responses in the follow-up run. The consolidated adapter fixes are in commit `ca669a6`.
 
-- Facebook Reels publishing uses a create session, a binary upload to `rupload.facebook.com`, optional processing-status polling, and a finish/publish request: <https://www.postman.com/meta/facebook/folder/simabyk/reels-publishing>
-- Instagram content publishing documents `upload_type=resumable` for Facebook Login for Business, direct local upload to `POST https://rupload.facebook.com/ig-api-upload/<API_VERSION>/<IG_MEDIA_CONTAINER_ID>`, status polling, and media publication: <https://developers.facebook.com/documentation/instagram-platform/content-publishing>
-- Instagram explicitly supports creating a top-level comment with `POST /<IG_MEDIA_ID>/comments?message=<MESSAGE_CONTENT>`: <https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-media/comments>
-- Standard Access is documented for professional accounts owned or managed by the app user and added to the app dashboard; Advanced Access applies when serving accounts the app user does not own or manage: <https://developers.facebook.com/documentation/instagram-platform/comment-moderation>
-- Meta requires HTTPS for OAuth redirects, so a plain-HTTP loopback callback is not a supported login route: <https://developers.facebook.com/documentation/facebook-login/security#https>
-- Facebook Login for Devices avoids a local callback: the app requests a code, opens `facebook.com/device`, and polls for the resulting user access token: <https://developers.facebook.com/documentation/facebook-login/for-devices>
+Both upload endpoints rejected the original request with HTTP 400. Uploads succeeded with matching `Content-Length`, `X-Entity-Length` and `file_size`. Facebook required the finish request before waiting for publication. The Facebook comment succeeded using the Page-scoped post ID. Instagram publication used the Page token and its comment used the Facebook user token.
 
-## Implemented Proof Sequence
+## Remaining acceptance checks
 
-1. Request a Device Login code using the App ID and Client Token with the exact publishing scopes.
-2. Open `facebook.com/device` in the system browser with the user code prefilled and poll at Meta's required interval.
-3. Receive the user access token and query `/me/accounts?fields=id,name,tasks,access_token,instagram_business_account`.
-4. For Facebook, create a Reel session, stream the local file with `offset` and `file_size`, poll readiness, finish publishing, and create a comment.
-5. For Instagram, create a resumable Reel container, stream the local file to the Instagram resumable-upload host, poll until `FINISHED`, publish the container, and create a comment.
-6. Emit only remote post and comment IDs. Tokens and App Secret are excluded from output and errors.
+- Confirm the two Reels and two comments are manually visible exactly once. The original manual acceptance criterion remains open.
+- Run the consolidated desktop workflow with controlled accounts from Excel through the scheduler. The scheduler has been exercised with test adapters.
 
-## Automated Evidence
-
-- `npm run test:run`: PASS — 12 tests in 7 files.
-- `npm run typecheck`: PASS.
-- `npm run lint`: PASS with no warnings.
-- Running `npm run spike:meta` without `.env`: safely stops with `Missing or invalid Meta spike configuration`; no supplied value is echoed.
-
-## Blocking Inputs
-
-Live validation cannot proceed until the repository-local ignored file `app/.env` contains:
-
-- Meta App ID and Client Token for the user's development app.
-- A managed Facebook Page ID linked to an Instagram Professional account.
-- An absolute path to a compliant local MP4.
-- A disposable caption and comment containing a non-sensitive affiliate or test URL.
-
-The user must enable **Login from Devices** under Facebook Login settings and add the Facebook profile, Page, and Instagram Professional account as appropriate app roles/test assets while the Meta app remains in development mode.
-
-## Exit Criteria
-
-Change the verdict to `PASS` only after all four remote IDs are returned and both posts and both comments are manually visible exactly once. If OAuth or Instagram resumable upload fails with correctly configured test assets, retain `BLOCKED`, add sanitized error codes and endpoint outcomes, and return to design before Task 3.
+References: [Facebook Reels Publishing](https://developers.facebook.com/documentation/video-api/guides/reels-publishing), [Instagram Content Publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing), [Instagram Comments](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-media/comments).

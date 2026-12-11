@@ -5,6 +5,9 @@ import {
   Card,
   Checkbox,
   ConfigProvider,
+  Input,
+  Modal,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -18,6 +21,7 @@ import type {
   QueueItem,
   SchedulerSettings
 } from '../../shared/importTypes'
+import { ChannelScheduleEditor } from './components/ChannelScheduleEditor'
 import './assets/workspace.css'
 
 const time = new Intl.DateTimeFormat('vi-VN', {
@@ -34,7 +38,12 @@ const states: Record<QueueItem['state'], [string, string]> = {
   completed: ['Hoàn tất', 'success'],
   comment_failed: ['Lỗi bình luận', 'error'],
   review: ['Cần kiểm tra Reel', 'warning'],
-  comment_review: ['Cần kiểm tra bình luận', 'warning']
+  comment_review: ['Cần kiểm tra bình luận', 'warning'],
+  cancelled: ['Đã hủy', 'default']
+}
+
+function vietnamInputTime(iso: string): string {
+  return new Date(new Date(iso).getTime() + 7 * 3_600_000).toISOString().slice(0, 16)
 }
 
 function App(): React.JSX.Element {
@@ -48,6 +57,9 @@ function App(): React.JSX.Element {
   const [acceptWarnings, setAcceptWarnings] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [queueChannel, setQueueChannel] = useState<string | undefined>()
+  const [moving, setMoving] = useState<QueueItem | null>(null)
+  const [moveTime, setMoveTime] = useState('')
 
   function showError(reason: unknown): void {
     setError(
@@ -283,7 +295,15 @@ function App(): React.JSX.Element {
         <Card
           title="Hàng đợi đã lưu"
           extra={
-            <Typography.Text type="secondary">09:00 · 12:00 · 19:00 (giờ Việt Nam)</Typography.Text>
+            <Select
+              aria-label="Lọc hàng đợi theo kênh"
+              allowClear
+              options={options}
+              value={queueChannel}
+              onChange={setQueueChannel}
+              placeholder="Tất cả kênh"
+              className="queue-channel-filter"
+            />
           }
         >
           <Alert
@@ -312,17 +332,31 @@ function App(): React.JSX.Element {
               </Button>
             }
           />
+          {queueChannel && (
+            <ChannelScheduleEditor
+              key={queueChannel}
+              id={queueChannel}
+              onSaved={async () => setQueue(await window.api.queue())}
+            />
+          )}
           <Table<QueueItem>
             size="small"
             rowKey="id"
-            dataSource={queue}
+            dataSource={
+              queueChannel ? queue.filter((item) => item.channelId === queueChannel) : queue
+            }
             pagination={{ pageSize: 8 }}
             locale={{ emptyText: 'Chưa có video trong hàng đợi' }}
             columns={[
               {
                 title: 'Giờ đăng dự kiến',
                 dataIndex: 'scheduledAt',
-                render: (value: string) => time.format(new Date(value))
+                render: (value: string, item) => (
+                  <Space orientation="vertical" size={2}>
+                    {time.format(new Date(value))}
+                    {item.locked && <Tag>Đặt giờ thủ công</Tag>}
+                  </Space>
+                )
               },
               {
                 title: 'Kênh',
@@ -366,6 +400,37 @@ function App(): React.JSX.Element {
                           Thử lại bình luận
                         </Button>
                       )}
+                      {item.state === 'scheduled' && (
+                        <Space wrap>
+                          <Button
+                            size="small"
+                            disabled={busy}
+                            onClick={() => {
+                              setMoveTime(vietnamInputTime(item.scheduledAt))
+                              setMoving(item)
+                            }}
+                          >
+                            Dời giờ
+                          </Button>
+                          <Popconfirm
+                            title="Hủy mục đăng này?"
+                            description="Lịch của kênh khác vẫn giữ nguyên."
+                            okText="Hủy bài"
+                            cancelText="Quay lại"
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() =>
+                              perform(async () => {
+                                await window.api.cancelScheduled(item.id)
+                                setQueue(await window.api.queue())
+                              })
+                            }
+                          >
+                            <Button size="small" danger disabled={busy}>
+                              Hủy bài
+                            </Button>
+                          </Popconfirm>
+                        </Space>
+                      )}
                     </Space>
                   )
                 }
@@ -373,6 +438,37 @@ function App(): React.JSX.Element {
             ]}
           />
         </Card>
+        <Modal
+          title="Dời giờ đăng"
+          open={!!moving}
+          okText="Lưu giờ mới"
+          cancelText="Quay lại"
+          confirmLoading={busy}
+          okButtonProps={{ disabled: !moveTime }}
+          onCancel={() => {
+            if (!busy) setMoving(null)
+          }}
+          onOk={() => {
+            if (!moving) return
+            void perform(async () => {
+              const instant = new Date(`${moveTime}+07:00`)
+              if (!Number.isFinite(instant.getTime())) throw new Error('Giờ đăng không hợp lệ.')
+              await window.api.moveScheduled(moving.id, instant.toISOString())
+              setMoving(null)
+              setQueue(await window.api.queue())
+            })
+          }}
+        >
+          {error && <Alert type="error" title={error} showIcon />}
+          <label className="move-time-field">
+            Ngày và giờ mới (giờ Việt Nam)
+            <Input
+              type="datetime-local"
+              value={moveTime}
+              onChange={(event) => setMoveTime(event.target.value)}
+            />
+          </label>
+        </Modal>
       </main>
     </ConfigProvider>
   )

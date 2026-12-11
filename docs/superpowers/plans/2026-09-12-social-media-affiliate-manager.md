@@ -965,6 +965,8 @@ git commit -m "feat: add dashboard and Excel import experience"
 
 ### Task 10: Build Queue, Calendar, Connection, and Schedule Settings UI
 
+**Implemented first slice:** channel filtering, weekday and time settings in Vietnam time, independent pause, manual moves and cancellation of waiting items. Manual moves reserve their slot. Calendar drag-and-drop, sortable queues and full connection-health UI remain follow-up work. The current three-column Excel contract is defined in the design specification.
+
 **Files:**
 - Create: `app/src/renderer/src/pages/SchedulePage.tsx`
 - Create: `app/src/renderer/src/pages/SettingsPage.tsx`
