@@ -55,6 +55,8 @@ it('resumably uploads and publishes a local Instagram Reel before creating its c
     ])
     expect(calls[1].headers.get('offset')).toBe('0')
     expect(calls[1].headers.get('file_size')).toBe('11')
+    expect(calls[1].headers.get('content-length')).toBe('11')
+    expect(calls[1].headers.get('x-entity-length')).toBe('11')
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

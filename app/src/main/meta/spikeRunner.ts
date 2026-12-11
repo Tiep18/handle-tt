@@ -94,13 +94,20 @@ export async function runMetaSpike(
     videoPath: config.videoPath,
     caption: config.caption
   })
+  console.log(`Facebook Reel published: ${facebookPost.remotePostId}`)
   const facebookComment = await facebook.publishComment(facebookPost.remotePostId, config.comment)
+  console.log(`Facebook comment published: ${facebookComment.remoteCommentId}`)
   const instagramPost = await instagram.publishReel({
     instagramAccountId: page.instagramAccountId,
     videoPath: config.videoPath,
     caption: config.caption
   })
-  const instagramComment = await instagram.publishComment(
+  console.log(`Instagram Reel published: ${instagramPost.remotePostId}`)
+  const instagramCommentClient = new GraphClient({
+    graphVersion: config.graphVersion,
+    accessToken: connection.userAccessToken
+  })
+  const instagramComment = await new InstagramAdapter(instagramCommentClient).publishComment(
     instagramPost.remotePostId,
     config.comment
   )

@@ -78,9 +78,14 @@ export class GraphClient {
     const payload = await response.json().catch(() => null)
 
     if (!response.ok) {
-      const graphMessage = this.#sanitizeErrorMessage(
-        (payload as { error?: { message?: string } } | null)?.error?.message
-      )
+      const details = payload as {
+        error?: { message?: string }
+        debug_info?: { type?: string; message?: string }
+      } | null
+      const uploadMessage = [details?.debug_info?.type, details?.debug_info?.message]
+        .filter((value) => typeof value === 'string' && value.length > 0)
+        .join(': ')
+      const graphMessage = this.#sanitizeErrorMessage(details?.error?.message || uploadMessage)
       throw new Error(
         `Meta request failed (${response.status}) at ${redactMetaUrl(url.toString())}${graphMessage ? `: ${graphMessage}` : ''}`
       )

@@ -42,7 +42,7 @@ export class InstagramAdapter {
         body: createBody
       }
     )
-    const file = await stat(input.videoPath)
+    const fileSize = String((await stat(input.videoPath)).size)
     const uploadUrl = `https://rupload.facebook.com/ig-api-upload/${this.#client.graphVersion}/${container.id}`
 
     await this.#client.requestJson<{ success: boolean }>(uploadUrl, {
@@ -50,7 +50,9 @@ export class InstagramAdapter {
       authScheme: 'OAuth',
       headers: {
         offset: '0',
-        file_size: String(file.size),
+        file_size: fileSize,
+        'Content-Length': fileSize,
+        'X-Entity-Length': fileSize,
         'Content-Type': 'application/octet-stream'
       },
       body: createReadStream(input.videoPath) as unknown as BodyInit

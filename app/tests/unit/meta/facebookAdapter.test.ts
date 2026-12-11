@@ -13,8 +13,8 @@ it('uploads and publishes a local Facebook Reel before creating its comment', as
   const responses = [
     { video_id: 'video-1', upload_url: 'https://rupload.facebook.com/video-upload/v26.0/video-1' },
     { success: true },
-    { status: { video_status: 'ready' } },
     { success: true },
+    { status: { video_status: 'ready', publishing_phase: { publish_status: 'published' } } },
     { id: 'comment-1' }
   ]
   const fetchImpl: typeof fetch = async (input, init) => {
@@ -40,17 +40,19 @@ it('uploads and publishes a local Facebook Reel before creating its comment', as
     const post = await adapter.publishReel({ pageId: 'page-1', videoPath, caption: 'Caption' })
     const comment = await adapter.publishComment(post.remotePostId, 'Affiliate link')
 
-    expect(post).toEqual({ remotePostId: 'video-1' })
+    expect(post).toEqual({ remotePostId: 'page-1_video-1' })
     expect(comment).toEqual({ remoteCommentId: 'comment-1' })
     expect(calls.map(({ url }) => url)).toEqual([
       'https://graph.facebook.com/v26.0/page-1/video_reels?upload_phase=start',
       'https://rupload.facebook.com/video-upload/v26.0/video-1',
-      'https://graph.facebook.com/v26.0/video-1?fields=status',
       'https://graph.facebook.com/v26.0/page-1/video_reels',
-      'https://graph.facebook.com/v26.0/video-1/comments'
+      'https://graph.facebook.com/v26.0/video-1?fields=status',
+      'https://graph.facebook.com/v26.0/page-1_video-1/comments'
     ])
     expect(calls[1].headers.get('offset')).toBe('0')
     expect(calls[1].headers.get('file_size')).toBe('11')
+    expect(calls[1].headers.get('content-length')).toBe('11')
+    expect(calls[1].headers.get('x-entity-length')).toBe('11')
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

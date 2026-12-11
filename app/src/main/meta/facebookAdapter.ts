@@ -32,33 +32,39 @@ export class FacebookAdapter {
       `/${input.pageId}/video_reels`,
       { method: 'POST', query: { upload_phase: 'start' } }
     )
-    const file = await stat(input.videoPath)
+    const fileSize = String((await stat(input.videoPath)).size)
 
     await this.#client.requestJson<{ success: boolean }>(session.upload_url, {
       method: 'POST',
       authScheme: 'OAuth',
       headers: {
         offset: '0',
-        file_size: String(file.size),
+        file_size: fileSize,
+        'Content-Length': fileSize,
+        'X-Entity-Length': fileSize,
         'Content-Type': 'application/octet-stream'
       },
       body: createReadStream(input.videoPath) as unknown as BodyInit
     })
-    await this.#waitUntilReady(session.video_id)
-
     const publishBody = new URLSearchParams({
       video_id: session.video_id,
       upload_phase: 'finish',
       video_state: 'PUBLISHED',
       description: input.caption
     })
-    await this.#client.requestJson<{ success: boolean }>(`/${input.pageId}/video_reels`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: publishBody
-    })
+    const published = await this.#client.requestJson<{ success: boolean; post_id?: string }>(
+      `/${input.pageId}/video_reels`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: publishBody
+      }
+    )
+    if (!published.success)
+      throw new Error(`Facebook rejected Reel publication: ${session.video_id}`)
+    await this.#waitUntilPublished(session.video_id)
 
-    return { remotePostId: session.video_id }
+    return { remotePostId: published.post_id ?? `${input.pageId}_${session.video_id}` }
   }
 
   async publishComment(remotePostId: string, message: string): Promise<PublishedComment> {
@@ -70,19 +76,29 @@ export class FacebookAdapter {
     return { remoteCommentId: result.id }
   }
 
-  async #waitUntilReady(videoId: string): Promise<void> {
+  async #waitUntilPublished(videoId: string): Promise<void> {
     for (let attempt = 0; attempt < this.#maxPollAttempts; attempt += 1) {
-      const result = await this.#client.requestJson<{ status?: { video_status?: string } }>(
-        `/${videoId}`,
-        { query: { fields: 'status' } }
-      )
+      const result = await this.#client.requestJson<{
+        status?: {
+          video_status?: string
+          publishing_phase?: { status?: string; publish_status?: string }
+        }
+      }>(`/${videoId}`, { query: { fields: 'status' } })
       const status = result.status?.video_status?.toLowerCase()
-      if (status === 'ready' || status === 'published') return
-      if (status === 'error' || status === 'expired') {
-        throw new Error(`Facebook Reel processing failed with status ${status}`)
+      const publishing = result.status?.publishing_phase
+      if (publishing?.publish_status === 'published' || status === 'published') return
+      if (
+        status === 'error' ||
+        status === 'expired' ||
+        publishing?.status === 'error' ||
+        publishing?.publish_status === 'error'
+      ) {
+        throw new Error(
+          `Facebook Reel ${videoId} failed (video: ${status}, publishing: ${publishing?.status})`
+        )
       }
       await this.#sleep(this.#pollIntervalMs)
     }
-    throw new Error('Facebook Reel processing timed out')
+    throw new Error(`Facebook Reel ${videoId} publication could not be confirmed before timeout`)
   }
 }
