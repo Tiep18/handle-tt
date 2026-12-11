@@ -1,8 +1,7 @@
-import { ElectronAPI } from '@electron-toolkit/preload'
+import type { ImportApi } from '../shared/importTypes'
 
 declare global {
   interface Window {
-    electron: ElectronAPI
-    api: unknown
+    api: ImportApi
   }
 }

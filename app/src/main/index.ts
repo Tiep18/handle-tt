@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMainWindowOptions } from './window/createMainWindow'
@@ -6,11 +6,18 @@ import { existsSync } from 'node:fs'
 import { authorizeMetaInElectron } from './meta/electronOAuthWindow'
 import { parseSpikeConfig, runMetaSpike } from './meta/spikeRunner'
 import { shouldQuitWhenAllWindowsClosed } from './runtimeMode'
+import { ImportQueue } from './import/importQueue'
+import { registerImport } from './import/registerImport'
 
 const isMetaSpike = process.argv.includes('--meta-spike')
+let workspaceWindow: BrowserWindow | null = null
 
 function createWindow(): void {
   const mainWindow = new BrowserWindow(createMainWindowOptions())
+  workspaceWindow = mainWindow
+  mainWindow.on('closed', () => {
+    workspaceWindow = null
+  })
 
   mainWindow.on('ready-to-show', () => {
     mainWindow.show()
@@ -60,8 +67,10 @@ app.whenReady().then(async () => {
     return
   }
 
-  // IPC test
-  ipcMain.on('ping', () => console.log('pong'))
+  if (existsSync('.env')) process.loadEnvFile('.env')
+  const queue = new ImportQueue(join(app.getPath('userData'), 'import-queue.sqlite'))
+  registerImport(queue, () => workspaceWindow)
+  app.once('will-quit', () => queue.close())
 
   createWindow()
 

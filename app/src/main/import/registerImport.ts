@@ -1,0 +1,129 @@
+import { randomUUID } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { z } from 'zod'
+import { MetaAuthService } from '../meta/metaAuthService'
+import { authorizeMetaInElectron } from '../meta/electronOAuthWindow'
+import type { Channel, ImportPreview } from '../../shared/importTypes'
+import { ImportQueue } from './importQueue'
+import { maxImportRows, readImport } from './readImport'
+
+const selection = z.object({
+  id: z.uuid(),
+  acceptWarnings: z.boolean(),
+  rows: z
+    .array(
+      z.object({
+        rowNumber: z.number().int().min(2),
+        channelIds: z.array(z.string().max(128)).min(1).max(100)
+      })
+    )
+    .min(1)
+    .max(maxImportRows)
+})
+
+export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindow | null): void {
+  let preview: ImportPreview | null = null
+  let busy = false
+
+  function register<T>(name: string, run: (window: BrowserWindow, input: unknown) => T): void {
+    ipcMain.handle(`import:${name}`, (event, input: unknown) => {
+      const window = getWindow()
+      if (
+        !window ||
+        event.sender !== window.webContents ||
+        event.senderFrame !== window.webContents.mainFrame
+      )
+        throw new Error('IPC sender rejected')
+      return run(window, input)
+    })
+  }
+
+  async function exclusive<T>(action: () => Promise<T>): Promise<T> {
+    if (busy) throw new Error('Ứng dụng đang xử lý một yêu cầu khác.')
+    busy = true
+    try {
+      return await action()
+    } finally {
+      busy = false
+    }
+  }
+
+  register('channels', () => queue.channels())
+  register('queue', () => queue.list())
+  register('connect', () =>
+    exclusive(async () => {
+      const {
+        META_APP_ID: appId,
+        META_CONFIG_ID: configId,
+        META_GRAPH_VERSION: graphVersion
+      } = process.env
+      if (!appId || !configId || !graphVersion || !/^v\d+\.\d+$/.test(graphVersion)) {
+        throw new Error('Kiểm tra META_APP_ID, META_CONFIG_ID và META_GRAPH_VERSION trong .env.')
+      }
+      const { pages } = await new MetaAuthService(
+        { appId, configId, graphVersion },
+        { authorize: authorizeMetaInElectron }
+      ).connect()
+      const channels: Channel[] = []
+      for (const page of pages) {
+        channels.push({ id: `facebook:${page.id}`, name: page.name, platform: 'facebook' })
+        if (page.instagramAccountId)
+          channels.push({
+            id: `instagram:${page.instagramAccountId}`,
+            name: `Instagram · ${page.name}`,
+            platform: 'instagram'
+          })
+      }
+      if (!channels.length)
+        throw new Error('Meta chưa trả về kênh nào. Kiểm tra quyền và Trang đã chọn.')
+      queue.saveChannels(channels)
+      return queue.channels()
+    })
+  )
+  register('preview', (window) =>
+    exclusive(async () => {
+      const workbook = await dialog.showOpenDialog(window, {
+        title: 'Chọn file Excel',
+        properties: ['openFile'],
+        filters: [{ name: 'Excel', extensions: ['xlsx'] }]
+      })
+      if (workbook.canceled) return null
+      const folder = await dialog.showOpenDialog(window, {
+        title: 'Chọn thư mục chứa video',
+        properties: ['openDirectory']
+      })
+      if (folder.canceled) return null
+      const rows = await readImport(workbook.filePaths[0], folder.filePaths[0])
+      preview = { id: randomUUID(), rows }
+      return preview
+    })
+  )
+  register('save', (_window, input) =>
+    exclusive(async () => {
+      const request = selection.parse(input)
+      if (!preview || request.id !== preview.id) throw new Error('Bản xem trước đã hết hạn.')
+      const assignments = new Map(request.rows.map((row) => [row.rowNumber, row.channelIds]))
+      if (assignments.size !== request.rows.length)
+        throw new Error('Một dòng đã được chọn nhiều lần.')
+      const rows = preview.rows.filter((row) => assignments.has(row.rowNumber))
+      if (rows.length !== assignments.size) throw new Error('Có dòng không thuộc bản xem trước.')
+      const entries: Parameters<ImportQueue['add']>[1] = []
+      for (const row of rows) {
+        if (row.error || !row.videoPath) throw new Error(`Dòng ${row.rowNumber} có lỗi.`)
+        if (row.warning && !request.acceptWarnings)
+          throw new Error('Cần xác nhận các cảnh báo video.')
+        const video = await stat(row.videoPath).catch(() => null)
+        if (!video?.isFile())
+          throw new Error(`Video của dòng ${row.rowNumber} không còn ở đường dẫn đã chọn.`)
+        entries.push({
+          videoPath: row.videoPath,
+          caption: row.caption,
+          comment: row.comment,
+          channelIds: assignments.get(row.rowNumber)!
+        })
+      }
+      return queue.add(request.id, entries)
+    })
+  )
+}

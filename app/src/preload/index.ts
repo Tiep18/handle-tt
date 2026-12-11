@@ -1,22 +1,12 @@
-import { contextBridge } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
+import { contextBridge, ipcRenderer } from 'electron'
+import type { ImportApi } from '../shared/importTypes'
 
-// Custom APIs for renderer
-const api = {}
-
-// Use `contextBridge` APIs to expose Electron APIs to
-// renderer only if context isolation is enabled, otherwise
-// just add to the DOM global.
-if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', api)
-  } catch (error) {
-    console.error(error)
-  }
-} else {
-  // @ts-ignore (define in dts)
-  window.electron = electronAPI
-  // @ts-ignore (define in dts)
-  window.api = api
+const api: ImportApi = {
+  channels: () => ipcRenderer.invoke('import:channels'),
+  connect: () => ipcRenderer.invoke('import:connect'),
+  preview: () => ipcRenderer.invoke('import:preview'),
+  save: (input) => ipcRenderer.invoke('import:save', input),
+  queue: () => ipcRenderer.invoke('import:queue')
 }
+
+contextBridge.exposeInMainWorld('api', api)

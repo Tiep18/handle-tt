@@ -1,0 +1,49 @@
+body {
+  margin: 0;
+  background: #f3f6f4;
+  font-family: 'Segoe UI', sans-serif;
+}
+
+.workspace {
+  max-width: 1440px;
+  margin: auto;
+  padding: 28px 32px;
+  display: grid;
+  gap: 18px;
+}
+
+.workspace-header,
+.import-toolbar,
+.import-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.workspace-header h1.ant-typography {
+  margin: 0 0 4px;
+  font-size: 32px;
+}
+.import-toolbar {
+  align-items: flex-end;
+  justify-content: flex-start;
+}
+.import-toolbar label {
+  display: grid;
+  gap: 6px;
+  min-width: 340px;
+}
+.excel-help.ant-typography {
+  margin: 12px 0 0;
+}
+.row-channels,
+.row-channels .ant-select {
+  width: 100%;
+}
+.import-footer {
+  flex-wrap: wrap;
+}
+.workspace .ant-table-wrapper {
+  margin-top: 12px;
+}
