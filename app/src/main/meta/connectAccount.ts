@@ -142,6 +142,10 @@ export async function connectMetaAccount(
     throw new Error('Meta chưa trả về kênh nào. Kiểm tra quyền và Trang đã chọn.')
   }
 
+  const targetConnectionId = forcedConnectionId ?? `meta:${connection.metaUserId}`
+  const previousConnection = queue.listConnections().find((item) => item.id === targetConnectionId)
+  const wasInactive = previousConnection !== undefined && previousConnection.status !== 'active'
+
   const result = queue.saveConnection(
     {
       id: forcedConnectionId,
@@ -175,7 +179,7 @@ export async function connectMetaAccount(
     detail: detailParts.join(' · ')
   })
 
-  if (options.connectionId) {
+  if (options.connectionId || wasInactive) {
     const rescheduled = queue.rescheduleMissedForConnection(result.connection.id, new Date())
     if (rescheduled > 0) {
       queue.recordAudit({

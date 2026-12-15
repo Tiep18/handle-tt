@@ -829,4 +829,125 @@ describe('scheduler resilience', () => {
       queue.close()
     }
   })
+
+  it('does not trigger false missed-slot rescheduling after a slow >120s upload batch', async () => {
+    const queue = new ImportQueue(':memory:')
+    let wallNow = Date.parse('2026-12-11T12:00:00.000Z')
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow)
+
+    try {
+      seedConnection(queue, {
+        metaUserId: 'u1',
+        name: 'Acc 1',
+        channels: [
+          { id: 'facebook:101', name: 'U1 Page 1', platform: 'facebook' },
+          { id: 'facebook:102', name: 'U1 Page 2', platform: 'facebook' }
+        ]
+      })
+      seedConnection(queue, {
+        metaUserId: 'u2',
+        name: 'Acc 2',
+        channels: [
+          { id: 'facebook:201', name: 'U2 Page 1', platform: 'facebook' },
+          { id: 'facebook:202', name: 'U2 Page 2', platform: 'facebook' }
+        ]
+      })
+      queue.add(
+        'slow-batch',
+        [
+          {
+            channelIds: ['facebook:101', 'facebook:102', 'facebook:201', 'facebook:202'],
+            videoPath: 'slow.mp4',
+            caption: 'Slow',
+            comment: ''
+          }
+        ],
+        new Date('2026-12-11T06:00:00Z')
+      )
+      queue.setSchedulerEnabled(true)
+
+      const events: SchedulerEvent[] = []
+      let batch = 0
+      const publish = vi.fn(async (item: { channelId: string }) => {
+        if (batch === 0) {
+          // Simulate a slow upload batch taking 180s (>120s WAKE_GAP_MS) before finishing.
+          wallNow = Date.parse('2026-12-11T12:03:00.000Z')
+        }
+        return `post-${item.channelId}`
+      })
+      const scheduler = new Scheduler(
+        queue,
+        () => ({ publish, comment: async () => 'c' }),
+        (event) => events.push(event)
+      )
+
+      await scheduler.tick(new Date(wallNow))
+      batch = 1
+      expect(publish).toHaveBeenCalledTimes(2)
+      expect(queue.list().filter((item) => item.state === 'scheduled')).toHaveLength(2)
+
+      // Next normal 5s tick runs after the 180s upload finished; must NOT reschedule waiting items.
+      wallNow = Date.parse('2026-12-11T12:03:05.000Z')
+      await scheduler.tick(new Date(wallNow))
+
+      expect(events).toEqual([])
+      expect(publish).toHaveBeenCalledTimes(4)
+      expect(queue.list().every((item) => item.state === 'completed')).toBe(true)
+      expect(queue.list().every((item) => item.scheduledAt === '2026-12-11T12:00:00.000Z')).toBe(
+        true
+      )
+    } finally {
+      dateNowSpy.mockRestore()
+      queue.close()
+    }
+  })
+
+  it('reschedules missed items when re-adding an expired account via connectMetaAccount without connectionId', async () => {
+    const queue = new ImportQueue(':memory:')
+    const originalFetch = globalThis.fetch
+
+    try {
+      seedConnection(queue, {
+        metaUserId: 'u1',
+        name: 'Acc 1',
+        channels: [{ id: 'facebook:101', name: 'Page 101', platform: 'facebook' }]
+      })
+      queue.add(
+        'missed-without-id',
+        [{ channelIds: ['facebook:101'], videoPath: 'x.mp4', caption: 'X', comment: '' }],
+        new Date('2020-01-01T00:00:00Z')
+      )
+      queue.setConnectionStatus('meta:u1', 'reconnect_required', 'Expired')
+
+      globalThis.fetch = async (input) => {
+        const url = new URL(input.toString())
+        if (url.pathname.endsWith('/me')) return Response.json({ id: 'u1', name: 'Acc 1' })
+        if (url.pathname.endsWith('/me/permissions')) {
+          return Response.json({ data: [{ permission: 'pages_manage_posts', status: 'granted' }] })
+        }
+        if (url.pathname.endsWith('/me/accounts')) {
+          return Response.json({
+            data: [{ id: '101', name: 'Page 101', access_token: 'refreshed-page-token' }]
+          })
+        }
+        return Response.json({}, { status: 404 })
+      }
+
+      const reconnected = await connectMetaAccount(queue, {
+        config: { appId: 'app-1', configId: 'cfg-1', graphVersion: 'v26.0' },
+        authorize: async () => 'refreshed-user-token'
+      })
+
+      expect(reconnected.connection.status).toBe('active')
+      const [rescheduled] = queue.list()
+      expect(rescheduled.state).toBe('scheduled')
+      expect(Date.parse(rescheduled.scheduledAt)).toBeGreaterThan(Date.now())
+      expect(queue.listAuditEvents({ category: 'schedule', connectionId: 'meta:u1' })).toHaveLength(
+        1
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+      queue.close()
+    }
+  })
 })

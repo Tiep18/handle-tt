@@ -64,11 +64,13 @@ export class Scheduler {
 
   async tick(now = new Date()): Promise<void> {
     if (this.active || this.stopping || !this.queue.schedulerEnabled()) return
+    const wallStart = Date.now()
     this.active = this.run(now)
     try {
       await this.active
     } finally {
       this.active = null
+      this.lastTickAtMs = now.getTime() + Math.max(0, Date.now() - wallStart)
     }
   }
 
@@ -76,7 +78,6 @@ export class Scheduler {
     if (this.lastTickAtMs !== null && now.getTime() - this.lastTickAtMs > WAKE_GAP_MS) {
       this.reschedulePending = true
     }
-    this.lastTickAtMs = now.getTime()
 
     if (this.reschedulePending) {
       this.reschedulePending = false
