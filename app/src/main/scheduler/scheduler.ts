@@ -23,6 +23,11 @@ function isCommentStage(item: QueueItem): boolean {
   )
 }
 
+function elapsedFailureNow(now: Date, jobWallStart: number): Date {
+  const rawElapsedMs = Math.max(0, Date.now() - jobWallStart)
+  return new Date(now.getTime() + (rawElapsedMs >= 1_000 ? rawElapsedMs : 0))
+}
+
 export class Scheduler {
   private active: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
@@ -98,12 +103,17 @@ export class Scheduler {
     const connections = new Map(
       this.queue.listConnections().map((connection) => [connection.id, connection])
     )
+    const channels = new Map(this.queue.channels().map((channel) => [channel.id, channel]))
     for (const connectionId of this.authAlertedConnections) {
       if (connections.get(connectionId)?.status === 'active') {
         this.authAlertedConnections.delete(connectionId)
+        for (const channel of channels.values()) {
+          if (channel.connectionId === connectionId) {
+            this.missingConnections.delete(channel.id)
+          }
+        }
       }
     }
-    const channels = new Map(this.queue.channels().map((channel) => [channel.id, channel]))
 
     // One task per channel per tick. Slow uploads on one channel do not block another.
     const perChannel = new Map<string, QueueItem>()
@@ -136,6 +146,24 @@ export class Scheduler {
     channels: Map<string, Channel>
   ): QueueItem[] {
     if (items.length === 0) return []
+    const healthyItems = items.filter((item) => !this.missingConnections.has(item.channelId))
+    const selected = this.selectFairBucketJobs(healthyItems, limit, channels, true)
+    if (selected.length < limit) {
+      const brokenItems = items.filter((item) => this.missingConnections.has(item.channelId))
+      selected.push(
+        ...this.selectFairBucketJobs(brokenItems, limit - selected.length, channels, false)
+      )
+    }
+    return selected
+  }
+
+  private selectFairBucketJobs(
+    items: QueueItem[],
+    limit: number,
+    channels: Map<string, Channel>,
+    updateCursor: boolean
+  ): QueueItem[] {
+    if (items.length === 0 || limit <= 0) return []
     const buckets = new Map<string, QueueItem[]>()
     for (const item of items) {
       const key = channels.get(item.channelId)?.connectionId ?? ''
@@ -148,7 +176,7 @@ export class Scheduler {
       const firstB = buckets.get(b)![0]
       return firstA.scheduledAt.localeCompare(firstB.scheduledAt) || a.localeCompare(b)
     })
-    if (this.lastConnectionKey !== null && keys.length > 1) {
+    if (updateCursor && this.lastConnectionKey !== null && keys.length > 1) {
       const prevIndex = keys.indexOf(this.lastConnectionKey)
       if (prevIndex !== -1) {
         keys.push(...keys.splice(0, prevIndex + 1))
@@ -162,7 +190,7 @@ export class Scheduler {
         const nextItem = buckets.get(key)?.shift()
         if (nextItem) {
           selected.push(nextItem)
-          this.lastConnectionKey = key
+          if (updateCursor) this.lastConnectionKey = key
           progressed = true
         }
       }
@@ -179,12 +207,42 @@ export class Scheduler {
   ): Promise<void> {
     const channel = channels.get(item.channelId)
     const connectionId = channel?.connectionId ?? null
-    const connectionName = connectionId ? connections.get(connectionId)?.name : undefined
+    const connection = connectionId ? connections.get(connectionId) : undefined
+    const connectionName = connection?.name
     const publisher = this.publisher(item.channelId)
     if (!this.queue.schedulerEnabled() || this.stopping) return
     if (!publisher) {
-      if (!this.missingConnections.has(item.channelId)) {
-        this.missingConnections.add(item.channelId)
+      const wasMissing = this.missingConnections.has(item.channelId)
+      this.missingConnections.add(item.channelId)
+      if (connection) {
+        const alreadyAlerted = this.authAlertedConnections.has(connection.id)
+        this.authAlertedConnections.add(connection.id)
+        if (connection.status === 'active') {
+          const message =
+            'Thiếu hoặc không giải mã được quyền đăng kênh. Kết nối lại tài khoản Meta.'
+          connection.status = 'reconnect_required'
+          this.queue.setConnectionStatus(connection.id, 'reconnect_required', message, now)
+          this.queue.recordAudit(
+            {
+              level: 'error',
+              category: 'auth',
+              connectionId: connection.id,
+              channelId: item.channelId,
+              queueItemId: item.id,
+              summary: `Thiếu quyền đăng kênh trên ${channel?.name ?? item.channelId}`,
+              detail: message
+            },
+            now
+          )
+        }
+        if (!alreadyAlerted) {
+          this.notify({
+            kind: 'reconnect',
+            channelId: item.channelId,
+            connectionName: connection.name
+          })
+        }
+      } else if (!wasMissing) {
         this.notify({
           kind: 'reconnect',
           channelId: item.channelId,
@@ -197,6 +255,7 @@ export class Scheduler {
 
     let postId = item.remotePostId
     let retryCount = item.retryCount
+    const jobWallStart = Date.now()
     if (!isCommentStage(item)) {
       const claimState = item.state === 'retry_wait' ? 'retry_wait' : 'scheduled'
       if (!this.queue.claim(item.id, claimState)) return
@@ -210,7 +269,7 @@ export class Scheduler {
           'publish',
           retryCount,
           error,
-          now,
+          elapsedFailureNow(now, jobWallStart),
           channel,
           connectionName
         )
@@ -249,7 +308,7 @@ export class Scheduler {
         'comment',
         retryCount,
         error,
-        now,
+        elapsedFailureNow(now, jobWallStart),
         channel,
         connectionName
       )

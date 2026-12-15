@@ -950,4 +950,200 @@ describe('scheduler resilience', () => {
       queue.close()
     }
   })
+
+  it('does not starve healthy channels when another active connection channel returns null publisher even with maxConcurrentUploads = 1', async () => {
+    const queue = new ImportQueue(':memory:')
+    try {
+      seedConnection(queue, {
+        metaUserId: 'u1',
+        name: 'Broken Account',
+        channels: [
+          { id: 'facebook:101', name: 'Broken Page 1', platform: 'facebook' },
+          { id: 'instagram:101', name: 'Broken IG 1', platform: 'instagram' }
+        ]
+      })
+      seedConnection(queue, {
+        metaUserId: 'u2',
+        name: 'Healthy Account',
+        channels: [{ id: 'facebook:201', name: 'Healthy Page 2', platform: 'facebook' }]
+      })
+      queue.add(
+        'starvation-check',
+        [
+          {
+            channelIds: ['facebook:101', 'instagram:101', 'facebook:201'],
+            videoPath: 'clip.mp4',
+            caption: 'Cap',
+            comment: ''
+          }
+        ],
+        new Date('2026-12-11T00:00:00Z')
+      )
+      queue.updateAppSettings({ maxConcurrentUploads: 1 })
+      queue.setSchedulerEnabled(true)
+
+      const events: SchedulerEvent[] = []
+      const publish = vi.fn(async (item: { channelId: string }) => `post-${item.channelId}`)
+      const scheduler = new Scheduler(
+        queue,
+        (channelId) => (channelId === 'facebook:201' ? { publish, comment: vi.fn() } : null),
+        (event) => events.push(event)
+      )
+
+      await scheduler.tick(new Date('2026-12-11T02:00:00Z'))
+      await scheduler.tick(new Date('2026-12-11T02:00:05Z'))
+
+      expect(publish).toHaveBeenCalledTimes(1)
+      expect(queue.list().find((i) => i.channelId === 'facebook:201')).toMatchObject({
+        state: 'completed',
+        remotePostId: 'post-facebook:201'
+      })
+      expect(queue.listConnections().find((c) => c.id === 'meta:u1')).toMatchObject({
+        status: 'reconnect_required'
+      })
+      expect(events).toEqual([
+        { kind: 'reconnect', channelId: 'facebook:101', connectionName: 'Broken Account' }
+      ])
+      expect(
+        queue.listAuditEvents({ category: 'auth', level: 'error', connectionId: 'meta:u1' })
+      ).toHaveLength(1)
+
+      // Also verify an unattached channel (connectionId = null) with null publisher never starves healthy channel
+      queue.saveChannels([{ id: 'facebook:orphan', name: 'Orphan Page', platform: 'facebook' }])
+      queue.add(
+        'orphan-starvation',
+        [
+          {
+            channelIds: ['facebook:orphan', 'facebook:201'],
+            videoPath: 'c2.mp4',
+            caption: 'C2',
+            comment: ''
+          }
+        ],
+        new Date('2026-12-11T03:00:00Z')
+      )
+      await scheduler.tick(new Date('2026-12-11T05:00:00Z'))
+      await scheduler.tick(new Date('2026-12-11T05:00:05Z'))
+      await scheduler.tick(new Date('2026-12-11T05:00:10Z'))
+
+      expect(
+        queue.list().filter((i) => i.channelId === 'facebook:201' && i.state === 'completed')
+      ).toHaveLength(2)
+    } finally {
+      queue.close()
+    }
+  })
+
+  it('reschedules missed items when connectMetaAccount implicitly reassigns a channel from an inactive connection', async () => {
+    const queue = new ImportQueue(':memory:')
+    const originalFetch = globalThis.fetch
+
+    try {
+      seedConnection(queue, {
+        metaUserId: 'u1',
+        name: 'Inactive Owner',
+        channels: [{ id: 'facebook:101', name: 'Shared Page', platform: 'facebook' }]
+      })
+      queue.add(
+        'missed-on-reassign',
+        [{ channelIds: ['facebook:101'], videoPath: 'x.mp4', caption: 'X', comment: '' }],
+        new Date('2020-01-01T00:00:00Z')
+      )
+      queue.setConnectionStatus('meta:u1', 'reconnect_required', 'Expired')
+
+      globalThis.fetch = async (input) => {
+        const url = new URL(input.toString())
+        if (url.pathname.endsWith('/me')) return Response.json({ id: 'u2', name: 'New Owner' })
+        if (url.pathname.endsWith('/me/permissions')) {
+          return Response.json({ data: [{ permission: 'pages_manage_posts', status: 'granted' }] })
+        }
+        if (url.pathname.endsWith('/me/accounts')) {
+          return Response.json({
+            data: [{ id: '101', name: 'Shared Page', access_token: 'new-owner-token' }]
+          })
+        }
+        return Response.json({}, { status: 404 })
+      }
+
+      const result = await connectMetaAccount(queue, {
+        config: { appId: 'app-2', configId: 'cfg-2', graphVersion: 'v26.0' },
+        authorize: async () => 'new-owner-user-token'
+      })
+
+      expect(result.connection.id).toBe('meta:u2')
+      expect(result.reassignedChannelIds).toEqual(['facebook:101'])
+      const [rescheduled] = queue.list()
+      expect(rescheduled.state).toBe('scheduled')
+      expect(Date.parse(rescheduled.scheduledAt)).toBeGreaterThan(Date.now())
+      expect(queue.listAuditEvents({ category: 'schedule', connectionId: 'meta:u2' })).toHaveLength(
+        1
+      )
+    } finally {
+      globalThis.fetch = originalFetch
+      queue.close()
+    }
+  })
+
+  it('resets retryCount in releaseAuthBlocked and computes retry backoff from failure wall time after slow uploads', async () => {
+    const queue = new ImportQueue(':memory:')
+    let wallNow = Date.parse('2026-12-11T02:00:00.000Z')
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => wallNow)
+
+    try {
+      seedConnection(queue, {
+        metaUserId: 'u1',
+        name: 'Acc 1',
+        channels: [
+          { id: 'facebook:101', name: 'Page 101', platform: 'facebook' },
+          { id: 'facebook:102', name: 'Page 102', platform: 'facebook' }
+        ]
+      })
+      queue.add(
+        'retry-budget-and-wall',
+        [
+          { channelIds: ['facebook:101'], videoPath: 'a.mp4', caption: 'A', comment: '' },
+          { channelIds: ['facebook:102'], videoPath: 'b.mp4', caption: 'B', comment: '' }
+        ],
+        new Date('2026-12-11T00:00:00Z')
+      )
+      const [item1, item2] = queue.list()
+
+      // Simulate item1 having 2 prior transient retries before hitting #190
+      expect(queue.claim(item1.id, 'scheduled')).toBe(true)
+      queue.scheduleRetry(item1.id, 'publishing', 'publish', '2026-12-11T02:01:00.000Z', '503')
+      expect(queue.claim(item1.id, 'retry_wait')).toBe(true)
+      queue.scheduleRetry(item1.id, 'publishing', 'publish', '2026-12-11T02:06:00.000Z', '503')
+      expect(queue.claim(item1.id, 'retry_wait')).toBe(true)
+      expect(queue.releaseAuthBlocked(item1.id, 'publishing', 'publish', 'Token expired')).toBe(
+        true
+      )
+      expect(queue.list().find((i) => i.id === item1.id)).toMatchObject({
+        state: 'scheduled',
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      })
+
+      // Item 2 simulates a 90s slow upload that fails with 503 -> nextRetryAt = now + 90s + 60s
+      queue.setChannelEnabled('facebook:101', false, new Date(wallNow))
+      queue.setSchedulerEnabled(true)
+      const scheduler = new Scheduler(queue, () => ({
+        publish: async () => {
+          wallNow += 90_000
+          throw new MetaApiError('HTTP 503', { statusCode: 503, endpoint: '/102/video_reels' })
+        },
+        comment: vi.fn()
+      }))
+
+      await scheduler.tick(new Date('2026-12-11T02:00:00.000Z'))
+      expect(queue.list().find((i) => i.id === item2.id)).toMatchObject({
+        state: 'retry_wait',
+        retryCount: 1,
+        nextRetryAt: '2026-12-11T02:02:30.000Z'
+      })
+    } finally {
+      dateNowSpy.mockRestore()
+      queue.close()
+    }
+  })
 })

@@ -281,13 +281,21 @@ export function registerImport(
         })
       }
       const count = queue.add(request.id, entries)
-      if (previewWorkbookDir) {
-        const channelIds = new Set<string>()
-        for (const entry of entries) {
-          for (const channelId of entry.channelIds) {
-            channelIds.add(channelId)
-          }
+      const selectedChannelIds = new Set<string>()
+      for (const entry of entries) {
+        for (const channelId of entry.channelIds) {
+          selectedChannelIds.add(channelId)
         }
+      }
+      queue.recordAudit({
+        level: 'info',
+        category: 'import',
+        channelId: selectedChannelIds.size === 1 ? [...selectedChannelIds][0] : null,
+        summary: `Nhập ${entries.length} video từ Excel (${count} mục xếp lịch)`,
+        detail: `${selectedChannelIds.size} kênh: ${[...selectedChannelIds].join(', ')}`
+      })
+      if (previewWorkbookDir) {
+        const channelIds = new Set(selectedChannelIds)
         if (
           previewPreferredChannelId &&
           queue.channels().some((channel) => channel.id === previewPreferredChannelId)

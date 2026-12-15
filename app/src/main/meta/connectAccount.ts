@@ -1,4 +1,8 @@
-import type { SaveConnectionChannelInput, SaveConnectionResult } from '../../shared/importTypes'
+import type {
+  MetaConnectionSummary,
+  SaveConnectionChannelInput,
+  SaveConnectionResult
+} from '../../shared/importTypes'
 import type { ImportQueue } from '../import/importQueue'
 import { canStoreCredentials, encryptCredentials } from '../scheduler/metaPublisher'
 import { authorizeMetaInElectron } from './electronOAuthWindow'
@@ -28,6 +32,7 @@ interface ResolvedConnectionConfig {
   configId: string
   graphVersion: string
   forcedConnectionId?: string
+  expectedConnection?: MetaConnectionSummary
 }
 
 function resolveConnectionConfig(
@@ -39,6 +44,7 @@ function resolveConnectionConfig(
   let configId: string
   let graphVersion: string
   let forcedConnectionId: string | undefined
+  let expectedConnection: MetaConnectionSummary | undefined
 
   if (options.connectionId) {
     const existing = queue.listConnections().find((item) => item.id === options.connectionId)
@@ -62,6 +68,7 @@ function resolveConnectionConfig(
         options.config?.graphVersion?.trim() ||
         settings.defaultMetaGraphVersion
       forcedConnectionId = existing.id
+      expectedConnection = existing
     }
   } else {
     appId =
@@ -80,7 +87,7 @@ function resolveConnectionConfig(
     throw new Error('Kiểm tra Meta App ID, Config ID và Graph API Version (ví dụ v26.0).')
   }
 
-  return { appId, configId, graphVersion, forcedConnectionId }
+  return { appId, configId, graphVersion, forcedConnectionId, expectedConnection }
 }
 
 /**
@@ -91,10 +98,8 @@ export async function connectMetaAccount(
   queue: ImportQueue,
   options: ConnectMetaAccountOptions = {}
 ): Promise<SaveConnectionResult> {
-  const { appId, configId, graphVersion, forcedConnectionId } = resolveConnectionConfig(
-    queue,
-    options
-  )
+  const { appId, configId, graphVersion, forcedConnectionId, expectedConnection } =
+    resolveConnectionConfig(queue, options)
 
   const canStore = options.canStore ?? canStoreCredentials
   if (!canStore()) {
@@ -108,6 +113,12 @@ export async function connectMetaAccount(
       fetchImpl: options.fetchImpl
     }
   ).connect()
+
+  if (expectedConnection && connection.metaUserId !== expectedConnection.metaUserId) {
+    throw new Error(
+      `Tài khoản Facebook vừa đăng nhập (${connection.metaUserName}) không khớp với kết nối "${expectedConnection.name}". Hãy đăng nhập đúng tài khoản hoặc dùng "Thêm tài khoản Meta".`
+    )
+  }
 
   const encrypt = options.encrypt ?? encryptCredentials
   const channels: SaveConnectionChannelInput[] = []
@@ -142,8 +153,20 @@ export async function connectMetaAccount(
     throw new Error('Meta chưa trả về kênh nào. Kiểm tra quyền và Trang đã chọn.')
   }
 
+  const previousConnections = new Map(queue.listConnections().map((item) => [item.id, item]))
+  const previousChannelInfo = new Map(
+    queue.channels().map((channel) => [
+      channel.id,
+      {
+        connectionId: channel.connectionId,
+        status: channel.connectionId
+          ? (previousConnections.get(channel.connectionId)?.status ?? null)
+          : null
+      }
+    ])
+  )
   const targetConnectionId = forcedConnectionId ?? `meta:${connection.metaUserId}`
-  const previousConnection = queue.listConnections().find((item) => item.id === targetConnectionId)
+  const previousConnection = previousConnections.get(targetConnectionId)
   const wasInactive = previousConnection !== undefined && previousConnection.status !== 'active'
 
   const result = queue.saveConnection(
@@ -179,7 +202,16 @@ export async function connectMetaAccount(
     detail: detailParts.join(' · ')
   })
 
-  if (options.connectionId || wasInactive) {
+  const anyReassignedFromInactive = result.reassignedChannelIds.some((channelId) => {
+    const previous = previousChannelInfo.get(channelId)
+    return (
+      previous !== undefined &&
+      (previous.connectionId === LEGACY_CONNECTION_ID ||
+        (previous.status !== null && previous.status !== 'active'))
+    )
+  })
+
+  if (options.connectionId || wasInactive || anyReassignedFromInactive) {
     const rescheduled = queue.rescheduleMissedForConnection(result.connection.id, new Date())
     if (rescheduled > 0) {
       queue.recordAudit({

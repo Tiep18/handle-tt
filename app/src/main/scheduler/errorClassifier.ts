@@ -1,4 +1,4 @@
-import { MetaApiError } from '../meta/graphClient'
+import { isMetaAuthError, MetaApiError } from '../meta/graphClient'
 
 export type ClassifiedErrorKind =
   'auth_expired' | 'missing_media' | 'ambiguous_publish' | 'transient' | 'permanent'
@@ -11,7 +11,6 @@ export interface ClassifiedError {
 
 const RETRY_BACKOFF_MS = [60_000, 300_000, 900_000] as const
 const TRANSIENT_GRAPH_CODES = new Set([4, 17, 32, 613])
-const AUTH_EXPIRED_PATTERN = /\(#190\)|\bOAuth.*token.*expired\b/i
 const TRANSPORT_ERROR_PATTERN =
   /fetch failed|network|timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i
 
@@ -29,10 +28,7 @@ export function classifyPublishError(
 ): ClassifiedError {
   const publicMessage = toPublicMessage(error)
 
-  if (
-    (error instanceof MetaApiError && (error.graphCode === 190 || error.statusCode === 401)) ||
-    (error instanceof Error && AUTH_EXPIRED_PATTERN.test(error.message))
-  ) {
+  if (isMetaAuthError(error)) {
     return { kind: 'auth_expired', publicMessage }
   }
 

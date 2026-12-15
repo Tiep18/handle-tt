@@ -397,6 +397,16 @@ describe('queue waiting-item controls, bulk schedules, and lastImportDir', () =>
       expect(savedCount).toBe(1)
       expect(queue.channels().find((c) => c.id === ig1)?.lastImportDir).toBe(folder)
       expect(queue.channels().find((c) => c.id === fb1)?.lastImportDir).toBe(folder)
+      const importAudits = queue.listAuditEvents({ category: 'import' })
+      expect(importAudits).toHaveLength(1)
+      expect(importAudits[0]).toMatchObject({
+        level: 'info',
+        category: 'import',
+        channelId: ig1,
+        summary: 'Nhập 1 video từ Excel (1 mục xếp lịch)'
+      })
+      expect(JSON.stringify(importAudits[0])).not.toContain(folder)
+      expect(JSON.stringify(importAudits[0])).not.toContain(workbookPath)
 
       const [savedItem] = queue.list()
       const edited = (await invoke('updateScheduled', {

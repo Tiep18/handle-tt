@@ -403,3 +403,64 @@ it('seeds appSettings from env when unset and persists valid maxConcurrentUpload
     queue.close()
   }
 })
+
+it('reschedules past-due items when re-enabling a disabled unpaused channel via setChannelEnabled', () => {
+  const queue = new ImportQueue(':memory:')
+  try {
+    const t0 = new Date('2026-12-11T00:00:00.000Z')
+    queue.saveConnection(
+      {
+        metaUserId: 'u1',
+        name: 'Account One',
+        appId: 'app-1',
+        configId: 'cfg-1',
+        graphVersion: 'v26.0',
+        grantedScopes: [],
+        declinedScopes: [],
+        channels: [
+          { id: 'facebook:p1', name: 'Page 1', platform: 'facebook' },
+          { id: 'facebook:p2', name: 'Page 2 (Paused)', platform: 'facebook' }
+        ]
+      },
+      new Map([
+        ['facebook:p1', Buffer.from('tok-1')],
+        ['facebook:p2', Buffer.from('tok-2')]
+      ]),
+      t0
+    )
+    queue.add(
+      'batch-reenable',
+      [
+        {
+          channelIds: ['facebook:p1', 'facebook:p2'],
+          videoPath: 'clip.mp4',
+          caption: 'Missed while disabled',
+          comment: ''
+        }
+      ],
+      t0
+    )
+    queue.setChannelEnabled('facebook:p1', false, t0)
+    queue.setChannelEnabled('facebook:p2', false, t0)
+    queue.setChannelSchedule('facebook:p2', {
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+      times: ['09:00', '12:00', '19:00'],
+      paused: true
+    })
+
+    const reenableNow = new Date('2026-12-11T03:00:00.000Z')
+    const p1 = queue.setChannelEnabled('facebook:p1', true, reenableNow)
+    const p2 = queue.setChannelEnabled('facebook:p2', true, reenableNow)
+
+    expect(p1.enabled).toBe(true)
+    expect(p2.enabled).toBe(true)
+    expect(queue.list().find((i) => i.channelId === 'facebook:p1')?.scheduledAt).toBe(
+      '2026-12-11T05:00:00.000Z'
+    )
+    expect(queue.list().find((i) => i.channelId === 'facebook:p2')?.scheduledAt).toBe(
+      '2026-12-11T02:00:00.000Z'
+    )
+  } finally {
+    queue.close()
+  }
+})

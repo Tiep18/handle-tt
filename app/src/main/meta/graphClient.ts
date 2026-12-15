@@ -1,4 +1,5 @@
 const SENSITIVE_QUERY_KEYS = ['access_token', 'appsecret_proof', 'client_secret']
+const AUTH_EXPIRED_PATTERN = /\(#190\)|\bOAuth.*token.*expired\b/i
 
 export interface GraphClientOptions {
   graphVersion: string
@@ -126,6 +127,14 @@ export class MetaApiError extends Error {
     this.endpoint = redactEndpoint(options.endpoint, options.accessToken)
     this.ambiguousPublish = options.ambiguousPublish ?? false
   }
+}
+
+/** Returns true when an error indicates an expired or invalid Meta OAuth token. */
+export function isMetaAuthError(error: unknown): boolean {
+  return (
+    (error instanceof MetaApiError && (error.graphCode === 190 || error.statusCode === 401)) ||
+    (error instanceof Error && AUTH_EXPIRED_PATTERN.test(error.message))
+  )
 }
 
 export class GraphClient {

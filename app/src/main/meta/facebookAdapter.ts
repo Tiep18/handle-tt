@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import {
+  isMetaAuthError,
   MetaApiError,
   type GraphClient,
   type PublishedComment,
@@ -103,12 +104,41 @@ export class FacebookAdapter {
 
   async #waitUntilPublished(videoId: string): Promise<void> {
     for (let attempt = 0; attempt < this.#maxPollAttempts; attempt += 1) {
-      const result = await this.#client.requestJson<{
+      let result: {
         status?: {
           video_status?: string
           publishing_phase?: { status?: string; publish_status?: string }
         }
-      }>(`/${videoId}`, { query: { fields: 'status' } })
+      }
+      try {
+        result = await this.#client.requestJson<{
+          status?: {
+            video_status?: string
+            publishing_phase?: { status?: string; publish_status?: string }
+          }
+        }>(`/${videoId}`, { query: { fields: 'status' } })
+      } catch (error) {
+        if (isMetaAuthError(error)) throw error
+        if (error instanceof MetaApiError) {
+          throw new MetaApiError(error.message, {
+            statusCode: error.statusCode,
+            graphCode: error.graphCode,
+            graphSubcode: error.graphSubcode,
+            errorType: error.errorType,
+            isTransient: error.isTransient,
+            retryAfterSec: error.retryAfterSec,
+            endpoint: error.endpoint,
+            ambiguousPublish: true,
+            cause: error
+          })
+        }
+        const detail = error instanceof Error ? error.message || error.name : String(error)
+        throw new MetaApiError(`Facebook Reel ${videoId} status check failed: ${detail}`, {
+          endpoint: `/${videoId}`,
+          ambiguousPublish: true,
+          cause: error
+        })
+      }
       const status = result.status?.video_status?.toLowerCase()
       const publishing = result.status?.publishing_phase
       if (publishing?.publish_status === 'published' || status === 'published') return
@@ -118,13 +148,17 @@ export class FacebookAdapter {
         publishing?.status === 'error' ||
         publishing?.publish_status === 'error'
       ) {
-        throw new Error(
-          `Facebook Reel ${videoId} failed (video: ${status}, publishing: ${publishing?.status})`
+        throw new MetaApiError(
+          `Facebook Reel ${videoId} failed (video: ${status}, publishing: ${publishing?.status})`,
+          { endpoint: `/${videoId}`, ambiguousPublish: true }
         )
       }
       await this.#sleep(this.#pollIntervalMs)
     }
-    throw new Error(`Facebook Reel ${videoId} publication could not be confirmed before timeout`)
+    throw new MetaApiError(
+      `Facebook Reel ${videoId} publication could not be confirmed before timeout`,
+      { endpoint: `/${videoId}`, ambiguousPublish: true }
+    )
   }
 }
 

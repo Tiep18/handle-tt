@@ -462,7 +462,7 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
       target: { value: '2026-12-20T18:45' }
     })
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
@@ -514,5 +514,60 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
       within(dialog).queryByRole('button', { name: 'Kiểm tra phiên Instagram' })
     ).not.toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: 'Xếp lại lịch' })).not.toBeInTheDocument()
+  })
+
+  it('resets unsaved edits, temporary inputs, bulk selection, and stale feedback when ChannelScheduleDrawer is closed and reopened for the same channel', async () => {
+    renderQueuePage({ initialChannelId: 'facebook:p1' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch & Ngày nghỉ' }))
+    let dialog = await screen.findByRole('dialog')
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Khung giờ đăng' }), {
+      target: { value: 'invalid' }
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu lịch kênh' }))
+    expect(
+      await within(dialog).findByText(
+        'Nhập từ 1 đến 24 khung giờ dạng HH:mm, cách nhau bằng dấu phẩy.'
+      )
+    ).toBeInTheDocument()
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Khung giờ đăng' }), {
+      target: { value: '07:30' }
+    })
+    fireEvent.change(within(dialog).getByLabelText('Ngày nghỉ mới'), {
+      target: { value: '2026-12-31' }
+    })
+    fireEvent.change(within(dialog).getByLabelText('Từ ngày'), {
+      target: { value: '2027-01-01' }
+    })
+    fireEvent.change(within(dialog).getByLabelText('Đến ngày'), {
+      target: { value: '2027-01-03' }
+    })
+
+    const bulkSelect = within(dialog).getByRole('combobox', {
+      name: 'Chọn kênh áp dụng hàng loạt'
+    })
+    fireEvent.mouseDown(bulkSelect)
+    fireEvent.click(await screen.findByText('Facebook · Page Gia Dụng Beta'))
+
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch & Ngày nghỉ' }))
+    dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).getByRole('textbox', { name: 'Khung giờ đăng' })).toHaveValue(
+      '09:00, 12:00'
+    )
+    expect(within(dialog).getByLabelText('Ngày nghỉ mới')).toHaveValue('')
+    expect(within(dialog).getByLabelText('Từ ngày')).toHaveValue('')
+    expect(within(dialog).getByLabelText('Đến ngày')).toHaveValue('')
+    expect(
+      within(dialog).queryByText('Nhập từ 1 đến 24 khung giờ dạng HH:mm, cách nhau bằng dấu phẩy.')
+    ).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Áp dụng hàng loạt' })).toBeDisabled()
   })
 })

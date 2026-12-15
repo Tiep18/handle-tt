@@ -242,6 +242,49 @@ describe('multi-account Meta auth orchestration and IPC', () => {
     }
   })
 
+  it('rejects reconnect when logged-in /me identity mismatches without overwriting existing connection or credentials', async () => {
+    const queue = new ImportQueue(':memory:')
+    try {
+      const fetchImpl = createMetaFetch({
+        'user-token-1': {
+          id: 'user-1',
+          name: 'Alice Nguyen',
+          pages: [{ id: 'page-1', name: 'Alice Page', accessToken: 'page-token-alice' }]
+        },
+        'user-token-2': {
+          id: 'user-2',
+          name: 'Bob Tran',
+          pages: [{ id: 'page-1', name: 'Alice Page', accessToken: 'page-token-bob' }]
+        }
+      })
+
+      await connectMetaAccount(queue, {
+        config: { appId: 'app-1', configId: 'cfg-1', graphVersion: 'v26.0' },
+        authorize: async () => 'user-token-1',
+        fetchImpl
+      })
+      queue.setConnectionStatus('meta:user-1', 'reconnect_required', 'Token expired')
+      const credsBefore = queue.credentials('facebook:page-1')
+      const connBefore = queue.listConnections()
+
+      await expect(
+        connectMetaAccount(queue, {
+          connectionId: 'meta:user-1',
+          authorize: async () => 'user-token-2',
+          fetchImpl
+        })
+      ).rejects.toThrow(/Bob Tran.*không khớp.*Alice Nguyen/i)
+
+      expect(queue.listConnections()).toEqual(connBefore)
+      expect(queue.credentials('facebook:page-1')).toEqual(credsBefore)
+      expect(queue.channels().find((c) => c.id === 'facebook:page-1')?.connectionId).toBe(
+        'meta:user-1'
+      )
+    } finally {
+      queue.close()
+    }
+  })
+
   it('reassigns shared Pages and linked Instagram channels without duplicating rows and records audit event', async () => {
     const queue = new ImportQueue(':memory:')
     try {

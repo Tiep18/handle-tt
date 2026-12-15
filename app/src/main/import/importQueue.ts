@@ -575,12 +575,21 @@ export class ImportQueue {
   }
 
   /** Enables or disables scheduling and UI management for a specific channel. */
-  setChannelEnabled(channelId: string, enabled: boolean): Channel {
-    const result = this.db
-      .prepare('UPDATE import_channels SET enabled = ? WHERE id = ?')
-      .run(Number(enabled), channelId)
-    if (result.changes === 0) throw new Error('Kênh đã chọn không tồn tại.')
-    return this.channels().find((channel) => channel.id === channelId)!
+  setChannelEnabled(channelId: string, enabled: boolean, now = new Date()): Channel {
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT enabled FROM import_channels WHERE id = ?')
+        .get(channelId) as { enabled: number } | undefined
+      if (!existing) throw new Error('Kênh đã chọn không tồn tại.')
+      const wasDisabled = existing.enabled === 0
+      this.db
+        .prepare('UPDATE import_channels SET enabled = ? WHERE id = ?')
+        .run(Number(enabled), channelId)
+      if (wasDisabled && enabled && !this.channelSchedule(channelId).paused) {
+        this.moveMissed(now, new Set([channelId]))
+      }
+      return this.channels().find((channel) => channel.id === channelId)!
+    })
   }
 
   /** Reads persisted app settings, seeding missing Meta App defaults from environment variables. */
@@ -1297,6 +1306,7 @@ export class ImportQueue {
           `UPDATE import_queue
            SET state = ?,
                error = ?,
+               retryCount = 0,
                nextRetryAt = NULL,
                retryStage = NULL
            WHERE id = ? AND state = ?`

@@ -94,18 +94,29 @@ export function ChannelScheduleDrawer({
   )
   const [submitting, setSubmitting] = useState(false)
 
-  const activeDraft = draft?.key === scheduleKey ? draft : null
+  const activeDraft = open && channel && draft?.key === scheduleKey ? draft : null
   const weekdays = activeDraft?.weekdays ?? schedule.weekdays
   const timesText = activeDraft?.timesText ?? schedule.times.join(', ')
   const paused = activeDraft?.paused ?? schedule.paused
   const excludedDates = activeDraft?.excludedDates ?? schedule.excludedDates ?? []
   const pausedRanges = activeDraft?.pausedRanges ?? schedule.pausedRanges ?? []
 
-  const activeBulk = bulkDraft?.key === bulkScopeKey ? bulkDraft : null
+  const activeBulk = open && channel && bulkDraft?.key === bulkScopeKey ? bulkDraft : null
   const bulkChannelIds = activeBulk?.channelIds ?? []
   const includePaused = activeBulk?.includePaused ?? false
-  const activeFeedback = feedback?.key === bulkScopeKey ? feedback : null
+  const activeFeedback = open && channel && feedback?.key === bulkScopeKey ? feedback : null
   const effectiveBusy = busy || submitting
+
+  function handleClose(): void {
+    if (effectiveBusy) return
+    setDraft(null)
+    setBulkDraft(null)
+    setFeedback(null)
+    setNewExcludedDate('')
+    setNewRangeStart('')
+    setNewRangeEnd('')
+    onClose()
+  }
 
   function updateDraft(
     patch: Partial<{
@@ -252,9 +263,7 @@ export function ChannelScheduleDrawer({
       open={open && channel !== null}
       destroyOnHidden
       mask={{ closable: !effectiveBusy }}
-      onClose={() => {
-        if (!effectiveBusy) onClose()
-      }}
+      onClose={handleClose}
     >
       {channel && (
         <div className="drawer-stack">
