@@ -33,35 +33,32 @@ it('reads workbook rows in order and rejects paths outside the selected folder',
   }
 })
 
-it.skipIf(Number(process.versions.node.split('.')[0]) < 22)(
-  'saves row-level channel assignments with independent, persistent schedules',
-  async () => {
-    const { ImportQueue } = await import('../../../src/main/import/importQueue')
-    const queue = new ImportQueue(':memory:')
-    try {
-      queue.saveChannels([
-        { id: 'facebook:f', name: 'Page', platform: 'facebook' },
-        { id: 'instagram:i', name: 'Instagram', platform: 'instagram' }
-      ])
-      const entry = { videoPath: 'clip.mp4', caption: 'Caption', comment: '' }
-      const now = new Date('2026-12-11T00:00:00Z')
-      const rows = [
-        { ...entry, channelIds: ['facebook:f', 'instagram:i'] },
-        { ...entry, channelIds: ['instagram:i'] }
-      ]
-      expect(queue.add('batch-a', rows, now)).toBe(3)
-      expect(queue.add('batch-a', rows, now)).toBe(3)
-      expect(queue.list().map(({ channelId, scheduledAt }) => [channelId, scheduledAt])).toEqual([
-        ['facebook:f', '2026-12-11T02:00:00.000Z'],
-        ['instagram:i', '2026-12-11T02:00:00.000Z'],
-        ['instagram:i', '2026-12-11T05:00:00.000Z']
-      ])
-      expect(() =>
-        queue.add('batch-b', [rows[0], { ...entry, channelIds: ['missing'] }], now)
-      ).toThrow()
-      expect(queue.list()).toHaveLength(3)
-    } finally {
-      queue.close()
-    }
+it('saves row-level channel assignments with independent, persistent schedules', async () => {
+  const { ImportQueue } = await import('../../../src/main/import/importQueue')
+  const queue = new ImportQueue(':memory:')
+  try {
+    queue.saveChannels([
+      { id: 'facebook:f', name: 'Page', platform: 'facebook' },
+      { id: 'instagram:i', name: 'Instagram', platform: 'instagram' }
+    ])
+    const entry = { videoPath: 'clip.mp4', caption: 'Caption', comment: '' }
+    const now = new Date('2026-12-11T00:00:00Z')
+    const rows = [
+      { ...entry, channelIds: ['facebook:f', 'instagram:i'] },
+      { ...entry, channelIds: ['instagram:i'] }
+    ]
+    expect(queue.add('batch-a', rows, now)).toBe(3)
+    expect(queue.add('batch-a', rows, now)).toBe(3)
+    expect(queue.list().map(({ channelId, scheduledAt }) => [channelId, scheduledAt])).toEqual([
+      ['facebook:f', '2026-12-11T02:00:00.000Z'],
+      ['instagram:i', '2026-12-11T02:00:00.000Z'],
+      ['instagram:i', '2026-12-11T05:00:00.000Z']
+    ])
+    expect(() =>
+      queue.add('batch-b', [rows[0], { ...entry, channelIds: ['missing'] }], now)
+    ).toThrow()
+    expect(queue.list()).toHaveLength(3)
+  } finally {
+    queue.close()
   }
-)
+})

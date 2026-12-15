@@ -1,8 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
-const test = it.skipIf(Number(process.versions.node.split('.')[0]) < 22)
-
-test('moves a missed slot to the next unoccupied slot on the same channel', async () => {
+it('moves a missed slot to the next unoccupied slot on the same channel', async () => {
   const { ImportQueue } = await import('../../../src/main/import/importQueue')
   const queue = new ImportQueue(':memory:')
   try {
@@ -20,7 +18,7 @@ test('moves a missed slot to the next unoccupied slot on the same channel', asyn
   }
 })
 
-test('retries only the comment after a published Reel has been recorded', async () => {
+it('retries only the comment after a published Reel has been recorded', async () => {
   const { ImportQueue } = await import('../../../src/main/import/importQueue')
   const { Scheduler } = await import('../../../src/main/scheduler/scheduler')
   const queue = new ImportQueue(':memory:')
@@ -52,7 +50,7 @@ test('retries only the comment after a published Reel has been recorded', async 
   }
 })
 
-test('interruptions leave a publishing claim for review rather than reposting', async () => {
+it('interruptions leave a publishing claim for review rather than reposting', async () => {
   const { ImportQueue } = await import('../../../src/main/import/importQueue')
   const queue = new ImportQueue(':memory:')
   try {

@@ -1,7 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ImportQueue } from '../../../src/main/import/importQueue'
 
-const test = it.skipIf(Number(process.versions.node.split('.')[0]) < 22)
 const now = new Date('2026-12-11T00:00:00.000Z')
 const fb = 'facebook:1'
 const ig = 'instagram:1'
@@ -21,7 +20,7 @@ async function fixture(): Promise<{
   return { queue, row }
 }
 
-test('recalculates only the selected channel on configured weekdays and times', async () => {
+it('recalculates only the selected channel on configured weekdays and times', async () => {
   const { queue } = await fixture()
   try {
     queue.setChannelSchedule(fb, { weekdays: [1], times: ['08:30', '20:15'], paused: false }, now)
@@ -42,7 +41,7 @@ test('recalculates only the selected channel on configured weekdays and times', 
   }
 })
 
-test('pausing one channel prevents claiming work and leaves the other channel eligible', async () => {
+it('pausing one channel prevents claiming work and leaves the other channel eligible', async () => {
   const { queue } = await fixture()
   try {
     queue.setChannelSchedule(fb, { ...queue.channelSchedule(fb), paused: true }, now)
@@ -63,7 +62,7 @@ test('pausing one channel prevents claiming work and leaves the other channel el
   }
 })
 
-test('moves a waiting item, rejects collisions, and frees a cancelled slot', async () => {
+it('moves a waiting item, rejects collisions, and frees a cancelled slot', async () => {
   const { queue, row } = await fixture()
   try {
     const [first, second] = queue.list().filter((i) => i.channelId === fb)

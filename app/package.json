@@ -8,9 +8,9 @@
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
-    "test": "vitest",
-    "test:run": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test": "node ./scripts/run-vitest.mjs",
+    "test:run": "node ./scripts/run-vitest.mjs run",
+    "test:coverage": "node ./scripts/run-vitest.mjs run --coverage",
     "spike:meta": "electron-vite build && electron ./out/main/index.js --meta-spike",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
@@ -37,7 +37,6 @@
     "@fullcalendar/react": "7.1.0",
     "@fullcalendar/timegrid": "6.1.21",
     "antd": "6.6.3",
-    "better-sqlite3": "13.0.3",
     "exceljs": "4.4.0",
     "zod": "4.6.2"
   },
@@ -48,7 +47,6 @@
     "@playwright/test": "1.63.0",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
-    "@types/better-sqlite3": "9.6.0",
     "@types/node": "^22.19.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
