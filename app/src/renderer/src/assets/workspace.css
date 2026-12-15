@@ -353,42 +353,313 @@ body {
   margin-top: 8px;
 }
 
-/* Preserved Phase 1 App.tsx & ChannelScheduleEditor.tsx styles until Task 7 */
-.workspace {
-  max-width: 1440px;
-  margin: auto;
-  padding: 28px 32px;
+.app-global-alerts {
+  max-width: 1360px;
+  margin: 0 auto 12px;
   display: grid;
-  gap: 18px;
+  gap: 8px;
 }
 
-.workspace-header,
-.import-toolbar,
-.import-footer {
+.app-global-alerts:empty {
+  display: none;
+}
+
+/* Queue Page (Master-Detail 2-column workspace) */
+.queue-master-detail {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .queue-master-detail {
+    grid-template-columns: 1fr;
+  }
+}
+
+.channel-switcher {
+  background: #ffffff;
+  border: 1px solid #e3e8e6;
+  border-radius: 8px;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.channel-filter-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.channel-filter-chip {
+  appearance: none;
+  border: 1px solid #d7dfdc;
+  background: #f5f7f6;
+  color: #3f4d49;
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.channel-filter-chip:hover {
+  border-color: #1f5c52;
+  color: #1f5c52;
+}
+
+.channel-filter-chip--active {
+  background: #1f5c52;
+  border-color: #1f5c52;
+  color: #ffffff;
+}
+
+.channel-filter-chip--active:hover {
+  color: #ffffff;
+}
+
+.channel-groups {
+  display: grid;
+  gap: 12px;
+}
+
+.channel-group {
+  display: grid;
+  gap: 6px;
+}
+
+.channel-group-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.channel-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #556560;
+}
+
+.channel-group-items {
+  display: grid;
+  gap: 4px;
+}
+
+.channel-switcher-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: #fafcfb;
+  border-radius: 6px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  color: #16211e;
+  font-size: 13px;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.channel-switcher-item:hover {
+  background: #eef4f2;
+}
+
+.channel-switcher-item--active {
+  background: #eef4f2;
+  border-color: #1f5c52;
+  font-weight: 600;
+}
+
+.channel-switcher-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.channel-switcher-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.channel-switcher-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.channel-indicator {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.channel-indicator--warning,
+.channel-issue-badge {
+  color: #9a6518;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.channel-indicator--paused {
+  color: #556560;
+}
+
+.channel-count {
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e9efed;
+  color: #16211e;
+  font-size: 12px;
+  text-align: center;
+}
+
+.queue-workspace-card.ant-card .ant-card-body {
+  display: grid;
+  gap: 12px;
+}
+
+.queue-workspace-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.queue-workspace-title-block {
+  display: grid;
+  gap: 4px;
+}
+
+.queue-workspace-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12.5px;
+  color: #556560;
+}
+
+.queue-workspace-actions {
+  align-items: center;
+}
+
+/* Slide-over Drawers */
+.drawer-stack {
+  display: grid;
   gap: 16px;
 }
 
-.workspace-header h1.ant-typography {
-  margin: 0 0 4px;
-  font-size: 32px;
+.drawer-section {
+  border: 1px solid #e3e8e6;
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #fafcfb;
+  display: grid;
+  gap: 10px;
 }
 
-.import-toolbar {
-  align-items: flex-end;
-  justify-content: flex-start;
+.drawer-inline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
 }
 
-.import-toolbar label {
+.drawer-audit-list {
+  display: grid;
+  gap: 8px;
+}
+
+.drawer-audit-item {
+  border: 1px solid #e3e8e6;
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 8px 10px;
+  display: grid;
+  gap: 4px;
+}
+
+.drawer-audit-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.schedule-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.schedule-range-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.schedule-range-list {
   display: grid;
   gap: 6px;
-  min-width: 340px;
 }
 
-.excel-help.ant-typography {
-  margin: 12px 0 0;
+.schedule-range-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border: 1px solid #e3e8e6;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+/* Safe Import Studio */
+.import-studio-controls {
+  display: grid;
+  gap: 12px;
+}
+
+.import-picker-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.import-picker-select {
+  flex: 1 1 360px;
+  min-width: 280px;
+}
+
+.import-linked-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.import-preview-stack {
+  display: grid;
+  gap: 14px;
 }
 
 .row-channels,
@@ -397,26 +668,16 @@ body {
 }
 
 .import-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
   flex-wrap: wrap;
 }
 
-.workspace .ant-table-wrapper {
-  margin-top: 12px;
-}
-
-.queue-channel-filter {
-  min-width: 220px;
-}
-
-.channel-schedule,
-.move-time-field {
-  display: grid;
-  gap: 10px;
-  margin: 14px 0;
-}
-
-.channel-schedule {
-  padding: 14px;
-  border: 1px solid #e3e8e6;
-  border-radius: 8px;
+.import-confirm-stack {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
 }

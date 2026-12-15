@@ -50,6 +50,19 @@ export const queueWaitingStates: ReadonlySet<QueueItem['state']> = new Set([
   'commenting'
 ])
 
+export const QUEUE_STATE_META: Record<QueueItem['state'], { label: string; color: string }> = {
+  scheduled: { label: 'Chờ đến giờ', color: 'default' },
+  publishing: { label: 'Đang đăng Reel', color: 'processing' },
+  retry_wait: { label: 'Chờ thử lại', color: 'warning' },
+  comment_pending: { label: 'Chờ bình luận', color: 'processing' },
+  commenting: { label: 'Đang bình luận', color: 'processing' },
+  completed: { label: 'Hoàn tất', color: 'success' },
+  comment_failed: { label: 'Lỗi bình luận', color: 'error' },
+  review: { label: 'Cần kiểm tra Reel', color: 'warning' },
+  comment_review: { label: 'Cần kiểm tra bình luận', color: 'warning' },
+  cancelled: { label: 'Đã hủy', color: 'default' }
+}
+
 export const GRAPH_VERSION_PATTERN = /^v\d+\.\d+$/
 
 const vietnamDateFormatter = new Intl.DateTimeFormat('vi-VN', {
@@ -82,6 +95,12 @@ export function formatVietnamDateTime(iso: string, includeSeconds = false): stri
   return includeSeconds
     ? vietnamDateTimeSecondsFormatter.format(date)
     : vietnamDateTimeFormatter.format(date)
+}
+
+export function formatVietnamInputTime(iso: string): string {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return ''
+  return new Date(ms + 7 * 3_600_000).toISOString().slice(0, 16)
 }
 
 export function formatIpcError(reason: unknown): string {
