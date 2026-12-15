@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { MetaAuthService } from '../meta/metaAuthService'
 import { authorizeMetaInElectron } from '../meta/electronOAuthWindow'
-import type { Channel, ImportPreview } from '../../shared/importTypes'
+import type { Channel, ImportPreview, SchedulerSettings } from '../../shared/importTypes'
 import { ImportQueue } from './importQueue'
 import { maxImportRows, readImport } from './readImport'
 import { channelScheduleSchema } from './channelSchedule'
 import { canStoreCredentials, encryptCredentials } from '../scheduler/metaPublisher'
+import { resumeInstagram } from '../scheduler/resumeInstagram'
+import { loginLaunchOptions } from '../desktopOperations'
 
 const selection = z.object({
   id: z.uuid(),
@@ -24,7 +26,12 @@ const selection = z.object({
     .max(maxImportRows)
 })
 
-export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindow | null): void {
+export function registerImport(
+  queue: ImportQueue,
+  getWindow: () => BrowserWindow | null,
+  trayAvailable: boolean,
+  notifyPaused: () => void
+): void {
   let preview: ImportPreview | null = null
   let busy = false
 
@@ -53,6 +60,9 @@ export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindo
 
   register('channels', () => queue.channels())
   register('queue', () => queue.list())
+  register('resumeInstagram', (_window, input) =>
+    exclusive(() => resumeInstagram(queue, z.number().int().positive().parse(input)))
+  )
   register('channelSchedule', (_window, input) =>
     queue.channelSchedule(z.string().max(128).parse(input))
   )
@@ -73,17 +83,39 @@ export function registerImport(queue: ImportQueue, getWindow: () => BrowserWindo
       throw new Error('Chỉ có thể hủy bài đang chờ.')
     }
   })
-  const schedulerSettings = (): { enabled: boolean; connectedChannels: number } => ({
+  const login = loginLaunchOptions(process.platform, app.isPackaged, process.execPath)
+  const schedulerSettings = (): SchedulerSettings => ({
     enabled: queue.schedulerEnabled(),
-    connectedChannels: queue.connectedChannels()
+    connectedChannels: queue.connectedChannels(),
+    trayAvailable,
+    keepInTray: trayAvailable && queue.keepInTray(),
+    loginAvailable: Boolean(login),
+    openAtLogin: login ? app.getLoginItemSettings(login).openAtLogin : false,
+    notifications: queue.notificationsEnabled()
   })
   register('scheduler', schedulerSettings)
+  register('setOpenAtLogin', (_window, input) => {
+    if (!login) throw new Error('Khởi động cùng Windows chỉ có trong bản đã đóng gói.')
+    app.setLoginItemSettings({ ...login, openAtLogin: z.boolean().parse(input) })
+    return schedulerSettings()
+  })
+  register('setNotifications', (_window, input) => {
+    queue.setNotificationsEnabled(z.boolean().parse(input))
+    return schedulerSettings()
+  })
+  register('setKeepInTray', (_window, input) => {
+    if (!trayAvailable) throw new Error('Khay hệ thống không khả dụng.')
+    queue.setKeepInTray(z.boolean().parse(input))
+    return schedulerSettings()
+  })
   register('setScheduler', (_window, input) => {
     const enabled = z.boolean().parse(input)
     if (enabled && (!canStoreCredentials() || !queue.connectedChannels())) {
       throw new Error('Kết nối lại Meta để cấp quyền đăng bài trước khi bật lịch.')
     }
+    const wasEnabled = queue.schedulerEnabled()
     queue.setSchedulerEnabled(enabled)
+    if (wasEnabled && !enabled) notifyPaused()
     return schedulerSettings()
   })
   register('retryComment', (_window, input) => {

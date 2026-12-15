@@ -6,14 +6,22 @@ export interface Publisher {
   comment(postId: string, message: string): Promise<string>
 }
 
+export type SchedulerEvent =
+  | { kind: 'rescheduled'; count: number }
+  | { kind: 'reconnect'; channelId: string }
+  | { kind: 'publication_failed' | 'comment_failed' | 'missing_video'; itemId: number }
+  | { kind: 'paused' }
+
 export class Scheduler {
   private active: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private stopping = false
+  private readonly missingConnections = new Set<string>()
 
   constructor(
     private readonly queue: ImportQueue,
-    private readonly publisher: (channelId: string) => Publisher | null
+    private readonly publisher: (channelId: string) => Publisher | null,
+    private readonly notify: (event: SchedulerEvent) => void = () => {}
   ) {}
 
   start(): void {
@@ -44,7 +52,8 @@ export class Scheduler {
   }
 
   private async run(now: Date): Promise<void> {
-    this.queue.rescheduleMissed(now)
+    const count = this.queue.rescheduleMissed(now)
+    if (count) this.notify({ kind: 'rescheduled', count })
     // One task per channel per tick. Slow uploads on one channel do not block another.
     const jobs = new Map<string, QueueItem>()
     for (const item of this.queue.due(now)) {
@@ -58,7 +67,15 @@ export class Scheduler {
 
   private async publish(item: QueueItem): Promise<void> {
     const publisher = this.publisher(item.channelId)
-    if (!publisher || !this.queue.schedulerEnabled() || this.stopping) return
+    if (!this.queue.schedulerEnabled() || this.stopping) return
+    if (!publisher) {
+      if (!this.missingConnections.has(item.channelId)) {
+        this.missingConnections.add(item.channelId)
+        this.notify({ kind: 'reconnect', channelId: item.channelId })
+      }
+      return
+    }
+    this.missingConnections.delete(item.channelId)
     let postId = item.remotePostId
     if (item.state === 'scheduled') {
       if (!this.queue.claim(item.id, 'scheduled')) return
@@ -66,7 +83,9 @@ export class Scheduler {
         postId = await publisher.publish(item)
         if (!postId) throw new Error('Meta không trả về ID Reel.')
       } catch (error) {
-        this.queue.fail(item.id, 'publishing', message(error))
+        const detail = message(error)
+        this.queue.fail(item.id, 'publishing', detail)
+        this.reportFailure(item, detail, 'publication_failed')
         return
       }
       this.queue.recordReel(item.id, postId, Boolean(item.comment))
@@ -78,10 +97,27 @@ export class Scheduler {
       commentId = await publisher.comment(postId, item.comment)
       if (!commentId) throw new Error('Meta không trả về ID bình luận.')
     } catch (error) {
-      this.queue.fail(item.id, 'commenting', message(error))
+      const detail = message(error)
+      this.queue.fail(item.id, 'commenting', detail)
+      this.reportFailure(item, detail, 'comment_failed')
       return
     }
     this.queue.finishComment(item.id, commentId)
+  }
+
+  private reportFailure(
+    item: QueueItem,
+    detail: string,
+    kind: 'publication_failed' | 'comment_failed'
+  ): void {
+    if (/\(#190\)|\bOAuth.*token.*expired\b/i.test(detail)) {
+      this.notify({ kind: 'reconnect', channelId: item.channelId })
+    } else {
+      this.notify({
+        kind: detail.startsWith('Không tìm thấy file video') ? 'missing_video' : kind,
+        itemId: item.id
+      })
+    }
   }
 }
 

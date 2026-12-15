@@ -4,3 +4,7 @@ export function shouldQuitWhenAllWindowsClosed(
 ): boolean {
   return platform !== 'darwin' && !metaSpike
 }
+
+export function shouldHideWorkspace(trayActive: boolean, quitting: boolean): boolean {
+  return trayActive && !quitting
+}

@@ -5,20 +5,29 @@ import { createMainWindowOptions } from './window/createMainWindow'
 import { existsSync } from 'node:fs'
 import { authorizeMetaInElectron } from './meta/electronOAuthWindow'
 import { parseSpikeConfig, runMetaSpike } from './meta/spikeRunner'
-import { shouldQuitWhenAllWindowsClosed } from './runtimeMode'
+import { shouldHideWorkspace, shouldQuitWhenAllWindowsClosed } from './runtimeMode'
 import { ImportQueue } from './import/importQueue'
 import { registerImport } from './import/registerImport'
 import { Scheduler } from './scheduler/scheduler'
 import { metaPublisher } from './scheduler/metaPublisher'
+import { createWorkspaceTray } from './tray'
+import { createDesktopNotifier } from './desktopNotifications'
+import { shouldOpenWorkspace } from './desktopOperations'
 
 const isMetaSpike = process.argv.includes('--meta-spike')
 const primaryInstance = isMetaSpike || app.requestSingleInstanceLock()
 if (!primaryInstance) app.quit()
 let workspaceWindow: BrowserWindow | null = null
+let shouldHideOnClose = (): boolean => false
 
 function createWindow(): void {
   const mainWindow = new BrowserWindow(createMainWindowOptions())
   workspaceWindow = mainWindow
+  mainWindow.on('close', (event) => {
+    if (!shouldHideOnClose()) return
+    event.preventDefault()
+    mainWindow.hide()
+  })
   mainWindow.on('closed', () => {
     workspaceWindow = null
   })
@@ -44,13 +53,23 @@ function createWindow(): void {
   }
 }
 
+function showWorkspace(): void {
+  if (!workspaceWindow) {
+    createWindow()
+    return
+  }
+  if (workspaceWindow.isMinimized()) workspaceWindow.restore()
+  workspaceWindow.show()
+  workspaceWindow.focus()
+}
+
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(async () => {
   if (!primaryInstance) return
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  electronApp.setAppUserModelId('com.electron.app')
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -72,13 +91,26 @@ app.whenReady().then(async () => {
     return
   }
 
-  if (existsSync('.env')) process.loadEnvFile('.env')
+  const userConfig = join(app.getPath('userData'), '.env')
+  if (existsSync(userConfig)) process.loadEnvFile(userConfig)
+  else if (!app.isPackaged && existsSync('.env')) process.loadEnvFile('.env')
   const queue = new ImportQueue(join(app.getPath('userData'), 'import-queue.sqlite'))
-  registerImport(queue, () => workspaceWindow)
-  const scheduler = new Scheduler(queue, (id) => metaPublisher(queue, id))
-  scheduler.start()
   let stopped = false
   let stopping = false
+  const openWorkspace = (): void => {
+    if (!stopping) showWorkspace()
+  }
+  const notify = createDesktopNotifier(
+    () => !stopping && queue.notificationsEnabled(),
+    openWorkspace
+  )
+  const notifyPaused = (): void => notify({ kind: 'paused' })
+  const tray = createWorkspaceTray(queue, openWorkspace, notifyPaused)
+  shouldHideOnClose = () =>
+    shouldHideWorkspace(Boolean(tray) && !stopping && queue.keepInTray(), stopping)
+  registerImport(queue, () => workspaceWindow, Boolean(tray), notifyPaused)
+  const scheduler = new Scheduler(queue, (id) => metaPublisher(queue, id), notify)
+  scheduler.start()
   app.on('before-quit', (event) => {
     if (stopped) return
     event.preventDefault()
@@ -88,22 +120,24 @@ app.whenReady().then(async () => {
       .stop()
       .catch(() => console.error('Scheduler shutdown failed'))
       .finally(() => {
+        tray?.destroy()
         queue.close()
         stopped = true
         app.quit()
       })
   })
   app.on('second-instance', () => {
-    if (workspaceWindow?.isMinimized()) workspaceWindow.restore()
-    workspaceWindow?.focus()
+    if (!stopping) showWorkspace()
   })
 
-  createWindow()
+  if (shouldOpenWorkspace(process.argv, app.isPackaged && Boolean(tray) && queue.keepInTray())) {
+    createWindow()
+  }
 
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!stopping) showWorkspace()
   })
 })
 

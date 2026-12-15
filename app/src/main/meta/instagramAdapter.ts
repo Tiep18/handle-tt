@@ -58,16 +58,35 @@ export class InstagramAdapter {
       body: createReadStream(input.videoPath) as unknown as BodyInit
     })
     await this.#waitUntilReady(container.id)
+    return this.#publishContainer(input.instagramAccountId, container.id)
+  }
 
+  async resumeReel(
+    instagramAccountId: string,
+    containerId: string
+  ): Promise<{ status: string; remotePostId?: string }> {
+    if (!/^\d+$/.test(containerId)) throw new Error('ID phiên Instagram không hợp lệ.')
+    const result = await this.#containerStatus(containerId)
+    const status = result.status_code ?? 'UNKNOWN'
+    if (status !== 'FINISHED')
+      return { status, ...(result.status ? { detail: result.status } : {}) }
+    return { status, ...(await this.#publishContainer(instagramAccountId, containerId)) }
+  }
+
+  async #publishContainer(instagramAccountId: string, containerId: string): Promise<PublishedPost> {
     const published = await this.#client.requestJson<{ id: string }>(
-      `/${input.instagramAccountId}/media_publish`,
+      `/${instagramAccountId}/media_publish`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ creation_id: container.id })
+        body: new URLSearchParams({ creation_id: containerId })
       }
     )
     return { remotePostId: published.id }
+  }
+
+  async #containerStatus(containerId: string): Promise<{ status_code?: string; status?: string }> {
+    return this.#client.requestJson(`/${containerId}`, { query: { fields: 'status_code,status' } })
   }
 
   async publishComment(remotePostId: string, message: string): Promise<PublishedComment> {
@@ -81,13 +100,12 @@ export class InstagramAdapter {
 
   async #waitUntilReady(containerId: string): Promise<void> {
     for (let attempt = 0; attempt < this.#maxPollAttempts; attempt += 1) {
-      const result = await this.#client.requestJson<{ status_code?: string; status?: string }>(
-        `/${containerId}`,
-        { query: { fields: 'status_code,status' } }
-      )
+      const result = await this.#containerStatus(containerId)
       if (result.status_code === 'FINISHED') return
       if (result.status_code === 'ERROR' || result.status_code === 'EXPIRED') {
-        throw new Error(`Instagram Reel processing failed with status ${result.status_code}`)
+        throw new Error(
+          `Instagram Reel ${containerId}: ${result.status_code}${result.status ? ` (${result.status})` : ''}`
+        )
       }
       await this.#sleep(this.#pollIntervalMs)
     }

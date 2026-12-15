@@ -22,6 +22,7 @@ import type {
   SchedulerSettings
 } from '../../shared/importTypes'
 import { ChannelScheduleEditor } from './components/ChannelScheduleEditor'
+import { instagramUploadContainer } from '../../shared/importTypes'
 import './assets/workspace.css'
 
 const time = new Intl.DateTimeFormat('vi-VN', {
@@ -87,10 +88,12 @@ function App(): React.JSX.Element {
         if (active) setBusy(false)
       })
     const timer = setInterval(() => {
-      void window.api
-        .queue()
-        .then((items) => {
-          if (active) setQueue(items)
+      void Promise.all([window.api.queue(), window.api.scheduler()])
+        .then(([items, settings]) => {
+          if (active) {
+            setQueue(items)
+            setScheduler(settings)
+          }
         })
         .catch((reason) => {
           if (active) showError(reason)
@@ -309,7 +312,11 @@ function App(): React.JSX.Element {
           <Alert
             type="info"
             title={
-              scheduler?.enabled ? 'Tự động đăng khi ứng dụng đang mở.' : 'Tự động đăng đang tắt.'
+              scheduler?.enabled
+                ? scheduler.keepInTray
+                  ? 'Tự động đăng khi ứng dụng chạy, kể cả trong khay hệ thống.'
+                  : 'Tự động đăng khi ứng dụng đang mở.'
+                : 'Tự động đăng đang tắt.'
             }
             description={
               !scheduler?.connectedChannels
@@ -332,6 +339,48 @@ function App(): React.JSX.Element {
               </Button>
             }
           />
+          {scheduler?.trayAvailable && (
+            <Checkbox
+              checked={scheduler.keepInTray}
+              disabled={busy}
+              style={{ marginTop: 12 }}
+              onChange={(event) => {
+                const checked = event.target.checked
+                void perform(async () => {
+                  setScheduler(await window.api.setKeepInTray(checked))
+                })
+              }}
+            >
+              Giữ ứng dụng trong khay hệ thống khi đóng cửa sổ
+            </Checkbox>
+          )}
+          {scheduler && (
+            <Space wrap style={{ display: 'flex', marginTop: 12 }}>
+              <Checkbox
+                checked={scheduler.openAtLogin}
+                disabled={busy || !scheduler.loginAvailable}
+                onChange={(event) => {
+                  const checked = event.target.checked
+                  void perform(async () => setScheduler(await window.api.setOpenAtLogin(checked)))
+                }}
+              >
+                Khởi động cùng Windows
+              </Checkbox>
+              {!scheduler.loginAvailable && (
+                <Typography.Text type="secondary">Có trong bản cài Windows</Typography.Text>
+              )}
+              <Checkbox
+                checked={scheduler.notifications}
+                disabled={busy}
+                onChange={(event) => {
+                  const checked = event.target.checked
+                  void perform(async () => setScheduler(await window.api.setNotifications(checked)))
+                }}
+              >
+                Thông báo trên máy
+              </Checkbox>
+            </Space>
+          )}
           {queueChannel && (
             <ChannelScheduleEditor
               key={queueChannel}
@@ -400,6 +449,22 @@ function App(): React.JSX.Element {
                           Thử lại bình luận
                         </Button>
                       )}
+                      {item.state === 'review' &&
+                        item.channelId.startsWith('instagram:') &&
+                        instagramUploadContainer(item.error) && (
+                          <Button
+                            size="small"
+                            disabled={busy}
+                            onClick={() =>
+                              void perform(async () => {
+                                setNotice(await window.api.resumeInstagram(item.id))
+                                setQueue(await window.api.queue())
+                              })
+                            }
+                          >
+                            Kiểm tra phiên Instagram
+                          </Button>
+                        )}
                       {item.state === 'scheduled' && (
                         <Space wrap>
                           <Button

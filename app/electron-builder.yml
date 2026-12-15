@@ -3,6 +3,11 @@ productName: app
 directories:
   buildResources: build
 files:
+  - out/main/**
+  - out/preload/**
+  - out/renderer/**
+  - resources/**
+  - '!**/*.map'
   - '!**/.vscode/*'
   - '!src/*'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
@@ -14,6 +19,7 @@ asarUnpack:
 win:
   executableName: app
 nsis:
+  perMachine: false
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}

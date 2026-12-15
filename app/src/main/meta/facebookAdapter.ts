@@ -64,11 +64,20 @@ export class FacebookAdapter {
       throw new Error(`Facebook rejected Reel publication: ${session.video_id}`)
     await this.#waitUntilPublished(session.video_id)
 
-    return { remotePostId: published.post_id ?? `${input.pageId}_${session.video_id}` }
+    return {
+      remotePostId: published.post_id
+        ? pagePostId(published.post_id, input.pageId)
+        : `${input.pageId}_${session.video_id}`
+    }
   }
 
-  async publishComment(remotePostId: string, message: string): Promise<PublishedComment> {
-    const result = await this.#client.requestJson<{ id: string }>(`/${remotePostId}/comments`, {
+  async publishComment(
+    remotePostId: string,
+    message: string,
+    pageId?: string
+  ): Promise<PublishedComment> {
+    const target = pageId ? pagePostId(remotePostId, pageId) : remotePostId
+    const result = await this.#client.requestJson<{ id: string }>(`/${target}/comments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ message })
@@ -101,4 +110,8 @@ export class FacebookAdapter {
     }
     throw new Error(`Facebook Reel ${videoId} publication could not be confirmed before timeout`)
   }
+}
+
+function pagePostId(postId: string, pageId: string): string {
+  return /^\d+$/.test(postId) ? `${pageId}_${postId}` : postId
 }

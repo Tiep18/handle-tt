@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { instagramUploadContainer } from '../../shared/importTypes'
 import type { Channel, ChannelSchedule, QueueItem, QueueState } from '../../shared/importTypes'
 import { channelScheduleSchema, defaultSchedule, nextSlot } from './channelSchedule'
 
@@ -48,6 +49,7 @@ export class ImportQueue {
       }
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS scheduler_settings (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS desktop_preferences (id INTEGER PRIMARY KEY CHECK (id = 1), keepInTray INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS channel_credentials (
           channelId TEXT PRIMARY KEY REFERENCES import_channels(id), encrypted BLOB NOT NULL
         );
@@ -56,6 +58,12 @@ export class ImportQueue {
           weekdays TEXT NOT NULL, times TEXT NOT NULL, paused INTEGER NOT NULL
         );
       `)
+      const preferences = this.db.prepare('PRAGMA table_info(desktop_preferences)').all()
+      if (!preferences.some((column) => column.name === 'notifications')) {
+        this.db.exec(
+          'ALTER TABLE desktop_preferences ADD COLUMN notifications INTEGER NOT NULL DEFAULT 1'
+        )
+      }
       if (!columns.has('locked')) {
         this.db.exec(`
           CREATE TABLE import_queue_v2 (
@@ -222,6 +230,38 @@ export class ImportQueue {
     this.db.prepare('INSERT OR REPLACE INTO scheduler_settings VALUES (1, ?)').run(Number(enabled))
   }
 
+  keepInTray(): boolean {
+    return (
+      this.db.prepare('SELECT keepInTray FROM desktop_preferences WHERE id = 1').get()
+        ?.keepInTray === 1
+    )
+  }
+
+  setKeepInTray(enabled: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO desktop_preferences (id, keepInTray) VALUES (1, ?)
+      ON CONFLICT(id) DO UPDATE SET keepInTray = excluded.keepInTray`
+      )
+      .run(Number(enabled))
+  }
+
+  notificationsEnabled(): boolean {
+    return (
+      this.db.prepare('SELECT notifications FROM desktop_preferences WHERE id = 1').get()
+        ?.notifications !== 0
+    )
+  }
+
+  setNotificationsEnabled(enabled: boolean): void {
+    this.db
+      .prepare(
+        `INSERT INTO desktop_preferences (id, keepInTray, notifications) VALUES (1, 0, ?)
+      ON CONFLICT(id) DO UPDATE SET notifications = excluded.notifications`
+      )
+      .run(Number(enabled))
+  }
+
   recoverInterrupted(): void {
     this.db.exec(`
       UPDATE import_queue SET state = 'review', error = 'Kiểm tra Reel trên Meta trước khi đăng lại.'
@@ -302,6 +342,23 @@ export class ImportQueue {
 
   retryComment(id: number): boolean {
     return this.transition(id, 'comment_failed', 'comment_pending')
+  }
+
+  claimInstagramRecovery(id: number): QueueItem {
+    return this.transaction(() => {
+      const item = decodeRows(
+        this.db.prepare(`SELECT ${queueColumns} FROM import_queue WHERE id = ?`).all(id)
+      )[0]
+      if (
+        !item?.channelId.startsWith('instagram:') ||
+        item.remotePostId ||
+        !instagramUploadContainer(item.error) ||
+        !this.transition(id, 'review', 'publishing')
+      ) {
+        throw new Error('Không có phiên Instagram cũ có thể tiếp tục.')
+      }
+      return item
+    })
   }
 
   private transition(

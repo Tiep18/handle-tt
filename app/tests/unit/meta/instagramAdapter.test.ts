@@ -3,6 +3,48 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { GraphClient } from '../../../src/main/meta/graphClient'
+
+it.each(['IN_PROGRESS', 'ERROR', 'EXPIRED', 'PUBLISHED'])(
+  'does not publish or upload a previous container in state %s',
+  async (status) => {
+    const requests: string[] = []
+    const adapter = new InstagramAdapter(
+      new GraphClient({
+        graphVersion: 'v26.0',
+        accessToken: 'token',
+        fetchImpl: async (url, init) => {
+          requests.push(`${init?.method} ${new URL(String(url)).pathname}`)
+          return Response.json({ status_code: status })
+        }
+      })
+    )
+    expect(await adapter.resumeReel('123', '456')).toEqual({ status })
+    expect(requests).toEqual(['GET /v26.0/456'])
+  }
+)
+
+it('publishes an existing finished container without creating or uploading again', async () => {
+  const requests: string[] = []
+  const adapter = new InstagramAdapter(
+    new GraphClient({
+      graphVersion: 'v26.0',
+      accessToken: 'token',
+      fetchImpl: async (url, init) => {
+        requests.push(`${init?.method} ${new URL(String(url)).pathname}`)
+        if (init?.method === 'POST') {
+          expect(String(init.body)).toBe('creation_id=456')
+          return Response.json({ id: '789' })
+        }
+        return Response.json({ status_code: 'FINISHED' })
+      }
+    })
+  )
+  expect(await adapter.resumeReel('123', '456')).toEqual({
+    status: 'FINISHED',
+    remotePostId: '789'
+  })
+  expect(requests).toEqual(['GET /v26.0/456', 'POST /v26.0/123/media_publish'])
+})
 import { InstagramAdapter } from '../../../src/main/meta/instagramAdapter'
 
 it('resumably uploads and publishes a local Instagram Reel before creating its comment', async () => {

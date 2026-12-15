@@ -25,7 +25,16 @@ export function encryptCredentials(value: z.infer<typeof credentials>): Buffer {
   return safeStorage.encryptString(JSON.stringify(credentials.parse(value)))
 }
 
-export function metaPublisher(queue: ImportQueue, channelId: string): Publisher | null {
+export function metaPublisher(
+  queue: ImportQueue,
+  channelId: string
+):
+  | (Publisher & {
+      resume?(
+        containerId: string
+      ): Promise<{ status: string; detail?: string; remotePostId?: string }>
+    })
+  | null {
   const encrypted = queue.credentials(channelId)
   if (!encrypted || !canStoreCredentials()) return null
   let account: z.infer<typeof credentials>
@@ -49,7 +58,7 @@ export function metaPublisher(queue: ImportQueue, channelId: string): Publisher 
         return (await facebook.publishReel({ ...item, pageId: targetId })).remotePostId
       },
       async comment(postId, message) {
-        return (await facebook.publishComment(postId, message)).remoteCommentId
+        return (await facebook.publishComment(postId, message, targetId)).remoteCommentId
       }
     }
   }
@@ -62,6 +71,7 @@ export function metaPublisher(queue: ImportQueue, channelId: string): Publisher 
     })
   )
   return {
+    resume: (containerId) => instagram.resumeReel(targetId, containerId),
     async publish(item) {
       await assertVideo(item.videoPath)
       return (await instagram.publishReel({ ...item, instagramAccountId: targetId })).remotePostId

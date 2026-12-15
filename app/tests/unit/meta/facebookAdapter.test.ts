@@ -5,6 +5,23 @@ import { expect, it } from 'vitest'
 import { FacebookAdapter } from '../../../src/main/meta/facebookAdapter'
 import { GraphClient } from '../../../src/main/meta/graphClient'
 
+it('uses a Page-scoped comment target for an already published numeric Reel ID', async () => {
+  const calls: string[] = []
+  const adapter = new FacebookAdapter(
+    new GraphClient({
+      graphVersion: 'v26.0',
+      accessToken: 'token',
+      fetchImpl: async (url) => {
+        calls.push(new URL(String(url)).pathname)
+        return Response.json({ id: 'comment-id' })
+      }
+    })
+  )
+  await adapter.publishComment('678', 'Comment', '123')
+  await adapter.publishComment('123_678', 'Comment', '123')
+  expect(calls).toEqual(['/v26.0/123_678/comments', '/v26.0/123_678/comments'])
+})
+
 it('uploads and publishes a local Facebook Reel before creating its comment', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'facebook-reel-'))
   const videoPath = join(directory, 'video.mp4')
