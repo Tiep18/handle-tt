@@ -140,6 +140,8 @@ body {
   max-width: 1360px;
   margin: 0 auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 16px;
 }
 
@@ -176,6 +178,13 @@ body {
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.platform-badge > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .platform-badge--facebook {
@@ -288,6 +297,8 @@ body {
   padding: 14px 16px;
   background: #ffffff;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
 }
 
@@ -318,6 +329,8 @@ body {
   border-top: 1px solid #e3e8e6;
   padding-top: 10px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
 }
 
@@ -367,7 +380,7 @@ body {
 /* Queue Page (Master-Detail 2-column workspace) */
 .queue-master-detail {
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
+  grid-template-columns: 296px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -384,6 +397,9 @@ body {
   border-radius: 8px;
   padding: 12px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
   gap: 10px;
 }
 
@@ -402,6 +418,9 @@ body {
   padding: 4px 6px;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -426,11 +445,15 @@ body {
 
 .channel-groups {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
 }
 
 .channel-group {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 6px;
 }
 
@@ -448,15 +471,22 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.03em;
   color: #556560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .channel-group-items {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 4px;
 }
 
 .channel-switcher-item {
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
   border: 1px solid transparent;
   background: #fafcfb;
@@ -488,7 +518,9 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .channel-switcher-name {
@@ -530,8 +562,15 @@ body {
   text-align: center;
 }
 
+.queue-workspace-card.ant-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
 .queue-workspace-card.ant-card .ant-card-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
 }
 
@@ -563,6 +602,8 @@ body {
 /* Slide-over Drawers */
 .drawer-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 16px;
 }
 
@@ -572,6 +613,8 @@ body {
   padding: 12px 14px;
   background: #fafcfb;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 10px;
 }
 
@@ -634,6 +677,8 @@ body {
 /* Safe Import Studio */
 .import-studio-controls {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
 }
 
@@ -659,6 +704,8 @@ body {
 
 .import-preview-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 14px;
 }
 

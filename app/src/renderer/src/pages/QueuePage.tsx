@@ -310,6 +310,10 @@ export function QueuePage({
     const hasWarning = issueCount > 0 || connection?.status === 'reconnect_required'
     const isPaused = Boolean(schedule?.paused)
     const isActive = selectedChannel?.id === channel.id
+    const displayName =
+      channel.platform === 'instagram'
+        ? channel.name.replace(/^Instagram\s*·\s*/i, '')
+        : channel.name
 
     return (
       <button
@@ -320,8 +324,13 @@ export function QueuePage({
         onClick={() => selectChannel(channel.id)}
       >
         <div className="channel-switcher-item-main">
-          <PlatformBadge platform={channel.platform} />
-          <span className="channel-switcher-name">{channel.name}</span>
+          <PlatformBadge
+            platform={channel.platform}
+            label={channel.platform === 'facebook' ? 'FB' : 'IG'}
+          />
+          <span className="channel-switcher-name" title={channel.name}>
+            {displayName}
+          </span>
         </div>
         <div className="channel-switcher-badges">
           {hasWarning && (
@@ -518,6 +527,7 @@ export function QueuePage({
             rowKey="id"
             dataSource={displayedItems}
             columns={columns}
+            scroll={{ x: 'max-content' }}
             pagination={{ pageSize: 10, showSizeChanger: false }}
             locale={{ emptyText: 'Chưa có bài nào trong mục này.' }}
             onRow={(record) => ({
