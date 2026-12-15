@@ -1,9 +1,359 @@
-body {
-  margin: 0;
-  background: #f3f6f4;
-  font-family: 'Segoe UI', sans-serif;
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
 }
 
+body {
+  margin: 0;
+  background: #f5f7f6;
+  color: #16211e;
+  font-family: 'Segoe UI Variable', 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Desktop App Shell */
+.app-shell {
+  min-height: 100vh;
+  background: #f5f7f6;
+}
+
+.app-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: 48px;
+  line-height: 48px;
+  padding: 0 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #e3e8e6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app-topbar-left,
+.app-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #16211e;
+  white-space: nowrap;
+}
+
+.app-brand-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #1f5c52;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-scheduler-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid #e3e8e6;
+  background: #f5f7f6;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #16211e;
+  white-space: nowrap;
+}
+
+.app-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.app-status-dot--active {
+  background: #266b51;
+}
+
+.app-status-dot--paused {
+  background: #9a6518;
+}
+
+.app-issue-pill.ant-btn {
+  border-color: #e4c79a;
+  background: #fdf6ea;
+  color: #7c4d0f;
+  white-space: nowrap;
+}
+
+.app-issue-pill.ant-btn:hover {
+  border-color: #c99746;
+  color: #633d0b;
+}
+
+.app-shell-body {
+  min-height: calc(100vh - 48px);
+  background: #f5f7f6;
+}
+
+.app-sider.ant-layout-sider {
+  border-right: 1px solid #e3e8e6;
+  background: #ffffff;
+}
+
+.app-sider .ant-menu-root {
+  border-inline-end: none;
+  padding: 8px;
+}
+
+.app-nav-item-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.app-main {
+  padding: 20px 24px;
+  min-width: 0;
+}
+
+.app-page {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+}
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.page-header h1.ant-typography,
+.page-header h2.ant-typography {
+  margin: 0 0 2px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.app-card.ant-card {
+  border: 1px solid #e3e8e6;
+  box-shadow: none;
+}
+
+/* Platform Badge */
+.platform-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid #e3e8e6;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.platform-badge--facebook {
+  background: #eef4f2;
+  border-color: #cfe0db;
+  color: #1f5c52;
+}
+
+.platform-badge--instagram {
+  background: #f6eff2;
+  border-color: #e3cdd6;
+  color: #773652;
+}
+
+/* Overview Page */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 980px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kpi-card.ant-card .ant-card-body {
+  padding: 14px 16px;
+}
+
+.kpi-label {
+  font-size: 12.5px;
+  color: #556560;
+  margin-bottom: 6px;
+}
+
+.kpi-value {
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #16211e;
+}
+
+.kpi-value--sm {
+  font-size: 17px;
+  line-height: 1.35;
+}
+
+.kpi-subtext {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #556560;
+}
+
+.channel-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Audit Log Filters */
+.audit-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr)) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+@media (max-width: 960px) {
+  .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.field-stack {
+  display: grid;
+  gap: 5px;
+}
+
+.field-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #3f4d49;
+}
+
+/* Accounts & Settings Page */
+.settings-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(180px, 1fr)) auto;
+  gap: 12px;
+  align-items: end;
+}
+
+@media (max-width: 920px) {
+  .settings-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.connection-list {
+  display: grid;
+  gap: 12px;
+}
+
+.connection-card {
+  border: 1px solid #e3e8e6;
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #ffffff;
+  display: grid;
+  gap: 12px;
+}
+
+.connection-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.connection-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: #556560;
+}
+
+.connection-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.connection-channels {
+  border-top: 1px solid #e3e8e6;
+  padding-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.connection-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #f5f7f6;
+}
+
+.settings-toggle-list {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border: 1px solid #e3e8e6;
+  border-radius: 8px;
+  background: #fafcfb;
+}
+
+.modal-stack {
+  display: grid;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+/* Preserved Phase 1 App.tsx & ChannelScheduleEditor.tsx styles until Task 7 */
 .workspace {
   max-width: 1440px;
   margin: auto;
@@ -25,25 +375,31 @@ body {
   margin: 0 0 4px;
   font-size: 32px;
 }
+
 .import-toolbar {
   align-items: flex-end;
   justify-content: flex-start;
 }
+
 .import-toolbar label {
   display: grid;
   gap: 6px;
   min-width: 340px;
 }
+
 .excel-help.ant-typography {
   margin: 12px 0 0;
 }
+
 .row-channels,
 .row-channels .ant-select {
   width: 100%;
 }
+
 .import-footer {
   flex-wrap: wrap;
 }
+
 .workspace .ant-table-wrapper {
   margin-top: 12px;
 }
@@ -61,6 +417,6 @@ body {
 
 .channel-schedule {
   padding: 14px;
-  border: 1px solid #dadee0;
+  border: 1px solid #e3e8e6;
   border-radius: 8px;
 }
