@@ -2,7 +2,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { GraphClient } from '../../../src/main/meta/graphClient'
+import { GraphClient, MetaApiError } from '../../../src/main/meta/graphClient'
+import { InstagramAdapter } from '../../../src/main/meta/instagramAdapter'
+import { instagramUploadContainer } from '../../../src/shared/importTypes'
 
 it.each(['IN_PROGRESS', 'ERROR', 'EXPIRED', 'PUBLISHED'])(
   'does not publish or upload a previous container in state %s',
@@ -45,7 +47,6 @@ it('publishes an existing finished container without creating or uploading again
   })
   expect(requests).toEqual(['GET /v26.0/456', 'POST /v26.0/123/media_publish'])
 })
-import { InstagramAdapter } from '../../../src/main/meta/instagramAdapter'
 
 it('resumably uploads and publishes a local Instagram Reel before creating its comment', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'instagram-reel-'))
@@ -102,4 +103,80 @@ it('resumably uploads and publishes a local Instagram Reel before creating its c
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('marks transport errors during Instagram media_publish as ambiguousPublish = true and preserves container ID', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'instagram-reel-ambiguous-'))
+  const videoPath = join(directory, 'video.mp4')
+  await writeFile(videoPath, Buffer.from('video-bytes'))
+  let step = 0
+  const fetchImpl: typeof fetch = async (input, init) => {
+    step += 1
+    if (input.toString().startsWith('https://rupload.facebook.com/') && init?.body) {
+      for await (const _chunk of init.body as unknown as AsyncIterable<Uint8Array>) {
+        void _chunk
+      }
+    }
+    if (step === 1) return Response.json({ id: '1789000123' })
+    if (step === 2) return Response.json({ success: true })
+    if (step === 3) return Response.json({ status_code: 'FINISHED' })
+    throw new TypeError('fetch failed')
+  }
+  const adapter = new InstagramAdapter(
+    new GraphClient({ graphVersion: 'v26.0', accessToken: 'page-token', fetchImpl }),
+    { sleep: async () => undefined }
+  )
+
+  try {
+    let caught: unknown
+    try {
+      await adapter.publishReel({
+        instagramAccountId: 'ig-1',
+        videoPath,
+        caption: 'Caption'
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(MetaApiError)
+    const metaError = caught as MetaApiError
+    expect(metaError.ambiguousPublish).toBe(true)
+    expect(metaError.endpoint).toBe('/ig-1/media_publish')
+    expect(metaError.cause).toBeInstanceOf(TypeError)
+    expect(instagramUploadContainer(metaError.message)).toBe('1789000123')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+it('keeps ambiguousPublish = false when Instagram media_publish returns HTTP 400', async () => {
+  const adapter = new InstagramAdapter(
+    new GraphClient({
+      graphVersion: 'v26.0',
+      accessToken: 'token',
+      fetchImpl: async (_url, init) => {
+        if (init?.method === 'POST') {
+          return Response.json(
+            { error: { message: 'Media ID not available', type: 'OAuthException', code: 9007 } },
+            { status: 400 }
+          )
+        }
+        return Response.json({ status_code: 'FINISHED' })
+      }
+    })
+  )
+
+  let caught: unknown
+  try {
+    await adapter.resumeReel('123', '456')
+  } catch (error) {
+    caught = error
+  }
+
+  expect(caught).toBeInstanceOf(MetaApiError)
+  const metaError = caught as MetaApiError
+  expect(metaError.ambiguousPublish).toBe(false)
+  expect(metaError.statusCode).toBe(400)
+  expect(metaError.graphCode).toBe(9007)
 })

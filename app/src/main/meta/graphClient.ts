@@ -25,6 +25,19 @@ export interface PublishedComment {
   remoteCommentId: string
 }
 
+export interface MetaApiErrorOptions {
+  statusCode?: number
+  graphCode?: number
+  graphSubcode?: number
+  errorType?: string
+  isTransient?: boolean
+  retryAfterSec?: number
+  endpoint: string
+  ambiguousPublish?: boolean
+  accessToken?: string
+  cause?: unknown
+}
+
 export function redactMetaUrl(rawUrl: string): string {
   const url = new URL(rawUrl)
 
@@ -33,6 +46,86 @@ export function redactMetaUrl(rawUrl: string): string {
   }
 
   return url.toString()
+}
+
+function redactAccessToken(text: string, accessToken?: string): string {
+  if (!accessToken) return text
+  return text.split(accessToken).join('[REDACTED]')
+}
+
+function redactEndpoint(endpoint: string, accessToken?: string): string {
+  let sanitized = endpoint
+  if (/^https?:\/\//i.test(sanitized)) {
+    try {
+      sanitized = redactMetaUrl(sanitized)
+    } catch {
+      // Preserve non-parseable strings and still redact raw token below.
+    }
+  } else if (sanitized.includes('?')) {
+    try {
+      const url = new URL(sanitized, 'https://graph.facebook.com/')
+      for (const key of SENSITIVE_QUERY_KEYS) {
+        if (url.searchParams.has(key)) url.searchParams.set(key, '[REDACTED]')
+      }
+      sanitized = `${url.pathname}${url.search}${url.hash}`
+    } catch {
+      // Preserve non-parseable strings and still redact raw token below.
+    }
+  }
+  return redactAccessToken(sanitized, accessToken)
+}
+
+function redactErrorMessage(message: string, accessToken?: string): string {
+  let sanitized = message.replace(/https?:\/\/[^\s"'<>]*\?[^\s"'<>]*[^\s"'<>:.,;)]/g, (match) => {
+    try {
+      return redactMetaUrl(match)
+    } catch {
+      return match
+    }
+  })
+  sanitized = sanitized.replace(
+    /([?&](?:access_token|appsecret_proof|client_secret)=)([^&\s:;,)]+)/gi,
+    (full, prefix: string, value: string) =>
+      value === '[REDACTED]' || value === '%5BREDACTED%5D' ? full : `${prefix}[REDACTED]`
+  )
+  return redactAccessToken(sanitized, accessToken)
+}
+
+function parseRetryAfterHeader(headers: Headers): number | undefined {
+  const raw = headers.get('retry-after')?.trim()
+  if (!raw || !/^\d+$/.test(raw)) return undefined
+  const seconds = Number(raw)
+  return Number.isSafeInteger(seconds) ? seconds : undefined
+}
+
+export class MetaApiError extends Error {
+  readonly statusCode?: number
+  readonly graphCode?: number
+  readonly graphSubcode?: number
+  readonly errorType?: string
+  readonly isTransient: boolean
+  readonly retryAfterSec?: number
+  readonly endpoint: string
+  readonly ambiguousPublish: boolean
+
+  constructor(message: string, options: MetaApiErrorOptions) {
+    super(
+      redactErrorMessage(message, options.accessToken),
+      options.cause !== undefined ? { cause: options.cause } : undefined
+    )
+    this.name = 'MetaApiError'
+    this.statusCode = options.statusCode
+    this.graphCode = options.graphCode
+    this.graphSubcode = options.graphSubcode
+    this.errorType =
+      options.errorType !== undefined
+        ? redactAccessToken(options.errorType, options.accessToken)
+        : undefined
+    this.isTransient = options.isTransient ?? false
+    this.retryAfterSec = options.retryAfterSec
+    this.endpoint = redactEndpoint(options.endpoint, options.accessToken)
+    this.ambiguousPublish = options.ambiguousPublish ?? false
+  }
 }
 
 export class GraphClient {
@@ -79,15 +172,51 @@ export class GraphClient {
 
     if (!response.ok) {
       const details = payload as {
-        error?: { message?: string }
-        debug_info?: { type?: string; message?: string }
+        error?: {
+          message?: unknown
+          type?: unknown
+          code?: unknown
+          error_subcode?: unknown
+          is_transient?: unknown
+        }
+        debug_info?: { type?: unknown; message?: unknown }
       } | null
       const uploadMessage = [details?.debug_info?.type, details?.debug_info?.message]
-        .filter((value) => typeof value === 'string' && value.length > 0)
+        .filter((value): value is string => typeof value === 'string' && value.length > 0)
         .join(': ')
-      const graphMessage = this.#sanitizeErrorMessage(details?.error?.message || uploadMessage)
-      throw new Error(
-        `Meta request failed (${response.status}) at ${redactMetaUrl(url.toString())}${graphMessage ? `: ${graphMessage}` : ''}`
+      const rawErrorMessage =
+        typeof details?.error?.message === 'string' ? details.error.message : undefined
+      const graphMessage = this.#sanitizeErrorMessage(rawErrorMessage || uploadMessage)
+      const endpoint = redactMetaUrl(url.toString())
+      const graphCode =
+        typeof details?.error?.code === 'number' && Number.isFinite(details.error.code)
+          ? details.error.code
+          : undefined
+      const graphSubcode =
+        typeof details?.error?.error_subcode === 'number' &&
+        Number.isFinite(details.error.error_subcode)
+          ? details.error.error_subcode
+          : undefined
+      const errorType =
+        typeof details?.error?.type === 'string' && details.error.type.length > 0
+          ? details.error.type
+          : undefined
+      const isTransient = details?.error?.is_transient === true
+      const retryAfterSec = parseRetryAfterHeader(response.headers)
+
+      throw new MetaApiError(
+        `Meta request failed (${response.status}) at ${endpoint}${graphMessage ? `: ${graphMessage}` : ''}`,
+        {
+          statusCode: response.status,
+          graphCode,
+          graphSubcode,
+          errorType,
+          isTransient,
+          retryAfterSec,
+          endpoint,
+          ambiguousPublish: false,
+          accessToken: this.#accessToken
+        }
       )
     }
 
@@ -96,6 +225,6 @@ export class GraphClient {
 
   #sanitizeErrorMessage(message?: string): string {
     if (!message) return ''
-    return message.split(this.#accessToken).join('[REDACTED]')
+    return redactAccessToken(message, this.#accessToken)
   }
 }

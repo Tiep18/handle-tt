@@ -1,6 +1,11 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import type { GraphClient, PublishedComment, PublishedPost } from './graphClient'
+import {
+  MetaApiError,
+  type GraphClient,
+  type PublishedComment,
+  type PublishedPost
+} from './graphClient'
 
 interface InstagramAdapterOptions {
   sleep?: (milliseconds: number) => Promise<void>
@@ -74,15 +79,28 @@ export class InstagramAdapter {
   }
 
   async #publishContainer(instagramAccountId: string, containerId: string): Promise<PublishedPost> {
-    const published = await this.#client.requestJson<{ id: string }>(
-      `/${instagramAccountId}/media_publish`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ creation_id: containerId })
-      }
-    )
-    return { remotePostId: published.id }
+    try {
+      const published = await this.#client.requestJson<{ id: string }>(
+        `/${instagramAccountId}/media_publish`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ creation_id: containerId })
+        }
+      )
+      return { remotePostId: published.id }
+    } catch (error) {
+      if (error instanceof MetaApiError) throw error
+      const detail = error instanceof Error ? error.message || error.name : String(error)
+      throw new MetaApiError(
+        `https://rupload.facebook.com/ig-api-upload/${this.#client.graphVersion}/${containerId}: ${detail}`,
+        {
+          endpoint: `/${instagramAccountId}/media_publish`,
+          ambiguousPublish: true,
+          cause: error
+        }
+      )
+    }
   }
 
   async #containerStatus(containerId: string): Promise<{ status_code?: string; status?: string }> {

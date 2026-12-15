@@ -1,6 +1,11 @@
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import type { GraphClient, PublishedComment, PublishedPost } from './graphClient'
+import {
+  MetaApiError,
+  type GraphClient,
+  type PublishedComment,
+  type PublishedPost
+} from './graphClient'
 
 interface FacebookAdapterOptions {
   sleep?: (milliseconds: number) => Promise<void>
@@ -52,14 +57,25 @@ export class FacebookAdapter {
       video_state: 'PUBLISHED',
       description: input.caption
     })
-    const published = await this.#client.requestJson<{ success: boolean; post_id?: string }>(
-      `/${input.pageId}/video_reels`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: publishBody
-      }
-    )
+    let published: { success: boolean; post_id?: string }
+    try {
+      published = await this.#client.requestJson<{ success: boolean; post_id?: string }>(
+        `/${input.pageId}/video_reels`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: publishBody
+        }
+      )
+    } catch (error) {
+      if (error instanceof MetaApiError) throw error
+      const detail = error instanceof Error ? error.message || error.name : String(error)
+      throw new MetaApiError(`Facebook Reel ${session.video_id} finish request failed: ${detail}`, {
+        endpoint: `/${input.pageId}/video_reels`,
+        ambiguousPublish: true,
+        cause: error
+      })
+    }
     if (!published.success)
       throw new Error(`Facebook rejected Reel publication: ${session.video_id}`)
     await this.#waitUntilPublished(session.video_id)
