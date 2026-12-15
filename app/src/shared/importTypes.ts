@@ -1,7 +1,100 @@
+export type MetaConnectionStatus = 'active' | 'reconnect_required' | 'disconnected'
+
+export interface MetaConnectionSummary {
+  id: string
+  metaUserId: string
+  name: string
+  appId: string
+  configId: string
+  graphVersion: string
+  status: MetaConnectionStatus
+  lastError: string | null
+  grantedScopes: string[]
+  declinedScopes: string[]
+  connectedAt: string
+  updatedAt: string
+}
+
 export interface Channel {
   id: string
   name: string
   platform: 'facebook' | 'instagram'
+  connectionId: string | null
+  enabled: boolean
+  linkedPageId: string | null
+  lastImportDir: string | null
+}
+
+export type ChannelInput = Pick<Channel, 'id' | 'name' | 'platform'> &
+  Partial<Pick<Channel, 'connectionId' | 'enabled' | 'linkedPageId' | 'lastImportDir'>>
+
+export interface SaveConnectionChannelInput {
+  id: string
+  name: string
+  platform: 'facebook' | 'instagram'
+  linkedPageId?: string | null
+  enabled?: boolean
+}
+
+export interface SaveConnectionInput {
+  id?: string
+  metaUserId: string
+  name: string
+  appId: string
+  configId: string
+  graphVersion: string
+  grantedScopes: string[]
+  declinedScopes: string[]
+  channels: SaveConnectionChannelInput[]
+}
+
+export interface SaveConnectionResult {
+  connection: MetaConnectionSummary
+  channels: Channel[]
+  reassignedChannelIds: string[]
+}
+
+export interface AppSettings {
+  defaultMetaAppId: string
+  defaultMetaConfigId: string
+  defaultMetaGraphVersion: string
+  maxConcurrentUploads: number
+}
+
+export type AuditLevel = 'info' | 'warning' | 'error'
+
+export type AuditCategory = 'auth' | 'import' | 'schedule' | 'publish' | 'comment' | 'system'
+
+export interface AuditEvent {
+  id: number
+  createdAt: string
+  level: AuditLevel
+  category: AuditCategory
+  connectionId: string | null
+  channelId: string | null
+  queueItemId: number | null
+  summary: string
+  detail: string | null
+}
+
+export type AuditEventInput = Omit<
+  AuditEvent,
+  'id' | 'createdAt' | 'connectionId' | 'channelId' | 'queueItemId' | 'detail'
+> &
+  Partial<Pick<AuditEvent, 'connectionId' | 'channelId' | 'queueItemId' | 'detail'>>
+
+export interface AuditFilter {
+  connectionId?: string
+  channelId?: string
+  queueItemId?: number
+  level?: AuditLevel | 'warning_or_error'
+  category?: AuditCategory
+  limit?: number
+}
+
+export interface PausedRange {
+  startDate: string
+  endDate: string
 }
 
 export interface ImportRow {
@@ -31,11 +124,15 @@ export interface QueueItem {
   remotePostId: string | null
   remoteCommentId: string | null
   error: string | null
+  retryCount: number
+  nextRetryAt: string | null
+  retryStage: 'publish' | 'comment' | null
 }
 
 export type QueueState =
   | 'scheduled'
   | 'publishing'
+  | 'retry_wait'
   | 'comment_pending'
   | 'commenting'
   | 'completed'
@@ -48,6 +145,8 @@ export interface ChannelSchedule {
   weekdays: number[]
   times: string[]
   paused: boolean
+  excludedDates?: string[]
+  pausedRanges?: PausedRange[]
 }
 
 export interface SchedulerSettings {

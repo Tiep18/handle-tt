@@ -4,7 +4,7 @@ import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { MetaAuthService } from '../meta/metaAuthService'
 import { authorizeMetaInElectron } from '../meta/electronOAuthWindow'
-import type { Channel, ImportPreview, SchedulerSettings } from '../../shared/importTypes'
+import type { ChannelInput, ImportPreview, SchedulerSettings } from '../../shared/importTypes'
 import { ImportQueue } from './importQueue'
 import { maxImportRows, readImport } from './readImport'
 import { channelScheduleSchema } from './channelSchedule'
@@ -138,7 +138,7 @@ export function registerImport(
         { appId, configId, graphVersion },
         { authorize: authorizeMetaInElectron }
       ).connect()
-      const channels: Channel[] = []
+      const channels: ChannelInput[] = []
       const credentials = new Map<string, Buffer>()
       for (const page of pages) {
         if (!page.accessToken) continue

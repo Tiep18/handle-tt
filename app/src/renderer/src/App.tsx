@@ -34,6 +34,7 @@ const time = new Intl.DateTimeFormat('vi-VN', {
 const states: Record<QueueItem['state'], [string, string]> = {
   scheduled: ['Chờ đến giờ', 'default'],
   publishing: ['Đang đăng Reel', 'processing'],
+  retry_wait: ['Chờ thử lại', 'warning'],
   comment_pending: ['Chờ bình luận', 'processing'],
   commenting: ['Đang bình luận', 'processing'],
   completed: ['Hoàn tất', 'success'],

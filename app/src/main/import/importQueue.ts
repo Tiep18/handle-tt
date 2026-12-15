@@ -1,22 +1,215 @@
 import { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
 import { instagramUploadContainer } from '../../shared/importTypes'
-import type { Channel, ChannelSchedule, QueueItem, QueueState } from '../../shared/importTypes'
+import type {
+  AppSettings,
+  AuditCategory,
+  AuditEvent,
+  AuditEventInput,
+  AuditFilter,
+  AuditLevel,
+  Channel,
+  ChannelInput,
+  ChannelSchedule,
+  MetaConnectionStatus,
+  MetaConnectionSummary,
+  PausedRange,
+  QueueItem,
+  QueueState,
+  SaveConnectionChannelInput,
+  SaveConnectionInput,
+  SaveConnectionResult
+} from '../../shared/importTypes'
 import { channelScheduleSchema, defaultSchedule, nextSlot } from './channelSchedule'
 
 type Entry = Pick<QueueItem, 'videoPath' | 'caption' | 'comment'> & { channelIds: string[] }
+
 const queueColumns =
-  'id, channelId, videoPath, caption, comment, scheduledAt, state, remotePostId, remoteCommentId, error, locked'
+  'id, channelId, videoPath, caption, comment, scheduledAt, state, remotePostId, remoteCommentId, error, locked, retryCount, nextRetryAt, retryStage'
+
+const eligibleChannelSql = `
+  channelId NOT IN (SELECT channelId FROM channel_schedules WHERE paused = 1)
+  AND channelId IN (
+    SELECT c.id FROM import_channels c
+    LEFT JOIN meta_connections mc ON mc.id = c.connectionId
+    WHERE c.enabled = 1 AND (c.connectionId IS NULL OR mc.status = 'active')
+  )
+`
+
+const MAX_AUDIT_EVENTS = 2000
+const DEFAULT_AUDIT_LIMIT = 500
+const LEGACY_CONNECTION_ID = 'legacy:default'
 export const missedGraceMs = 60_000
 
+const dateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const pausedRangeSchema = z
+  .object({ startDate: dateStringSchema, endDate: dateStringSchema })
+  .refine((range) => range.startDate <= range.endDate, {
+    message: 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.'
+  })
+const scheduleExtrasSchema = z.object({
+  excludedDates: z.array(dateStringSchema).optional(),
+  pausedRanges: z.array(pausedRangeSchema).optional()
+})
+const maxConcurrentUploadsSchema = z.number().int().min(1).max(5)
+const graphVersionSchema = z.string().regex(/^v\d+\.\d+$/)
+
+/** Redacts Meta tokens, app secrets, and Authorization scheme payloads before persistence. */
+function redactSecrets(text: string): string {
+  return text
+    .replace(/\b(access_token|client_secret|appsecret_proof)=([^&\s"')]+)/gi, '$1=[REDACTED]')
+    .replace(
+      /("(?:access_token|client_secret|appsecret_proof)"\s*:\s*")([^"]+)(")/gi,
+      '$1[REDACTED]$3'
+    )
+    .replace(/\b(Bearer|OAuth)\s+([^\s"')]+)/gi, '$1 [REDACTED]')
+}
+
+function tableColumns(db: DatabaseSync, table: string): Set<string> {
+  return new Set(
+    db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .map((row) => String(row.name))
+  )
+}
+
+function addMissingColumns(
+  db: DatabaseSync,
+  table: string,
+  specs: ReadonlyArray<readonly [string, string]>
+): void {
+  const existing = tableColumns(db, table)
+  for (const [column, definition] of specs) {
+    if (!existing.has(column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+    }
+  }
+}
+
 function decodeRows(rows: unknown): QueueItem[] {
-  return (rows as Array<Omit<QueueItem, 'locked'> & { locked: number }>).map((row) => ({
+  return (
+    rows as Array<
+      Omit<QueueItem, 'locked' | 'retryCount' | 'nextRetryAt' | 'retryStage'> & {
+        locked: number
+        retryCount?: number
+        nextRetryAt?: string | null
+        retryStage?: 'publish' | 'comment' | null
+      }
+    >
+  ).map((row) => ({
     ...row,
-    locked: row.locked === 1
+    locked: row.locked === 1,
+    retryCount: Number(row.retryCount ?? 0),
+    nextRetryAt: row.nextRetryAt ?? null,
+    retryStage: row.retryStage ?? null
   }))
+}
+
+interface RawChannelRow {
+  id: string
+  name: string
+  platform: 'facebook' | 'instagram'
+  connectionId: string | null
+  enabled: number
+  linkedPageId: string | null
+  lastImportDir: string | null
+}
+
+function decodeChannel(row: RawChannelRow): Channel {
+  return {
+    id: row.id,
+    name: row.name,
+    platform: row.platform,
+    connectionId: row.connectionId ?? null,
+    enabled: row.enabled === 1,
+    linkedPageId: row.linkedPageId ?? null,
+    lastImportDir: row.lastImportDir ?? null
+  }
+}
+
+interface RawConnectionRow {
+  id: string
+  metaUserId: string
+  name: string
+  appId: string
+  configId: string
+  graphVersion: string
+  status: MetaConnectionStatus
+  lastError: string | null
+  grantedScopes: string
+  declinedScopes: string
+  connectedAt: string
+  updatedAt: string
+}
+
+function decodeConnection(row: RawConnectionRow): MetaConnectionSummary {
+  return {
+    id: row.id,
+    metaUserId: row.metaUserId,
+    name: row.name,
+    appId: row.appId,
+    configId: row.configId,
+    graphVersion: row.graphVersion,
+    status: row.status,
+    lastError: row.lastError ?? null,
+    grantedScopes: JSON.parse(row.grantedScopes) as string[],
+    declinedScopes: JSON.parse(row.declinedScopes) as string[],
+    connectedAt: row.connectedAt,
+    updatedAt: row.updatedAt
+  }
+}
+
+interface RawAuditRow {
+  id: number
+  createdAt: string
+  level: AuditLevel
+  category: AuditCategory
+  connectionId: string | null
+  channelId: string | null
+  queueItemId: number | null
+  summary: string
+  detail: string | null
+}
+
+function decodeAuditEvent(row: RawAuditRow): AuditEvent {
+  return {
+    id: Number(row.id),
+    createdAt: row.createdAt,
+    level: row.level,
+    category: row.category,
+    connectionId: row.connectionId ?? null,
+    channelId: row.channelId ?? null,
+    queueItemId:
+      row.queueItemId === null || row.queueItemId === undefined ? null : Number(row.queueItemId),
+    summary: row.summary,
+    detail: row.detail ?? null
+  }
+}
+
+function normalizeScheduleExtras(input: { excludedDates?: unknown; pausedRanges?: unknown }): {
+  excludedDates: string[]
+  pausedRanges: PausedRange[]
+} {
+  const parsed = scheduleExtrasSchema.parse(input)
+  const excludedDates = [...new Set(parsed.excludedDates ?? [])].sort()
+  const seenRanges = new Set<string>()
+  const pausedRanges: PausedRange[] = []
+  for (const range of parsed.pausedRanges ?? []) {
+    const key = `${range.startDate}:${range.endDate}`
+    if (seenRanges.has(key)) continue
+    seenRanges.add(key)
+    pausedRanges.push({ startDate: range.startDate, endDate: range.endDate })
+  }
+  pausedRanges.sort(
+    (a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate)
+  )
+  return { excludedDates, pausedRanges }
 }
 
 export class ImportQueue {
   private readonly db: DatabaseSync
+  private txDepth = 0
 
   constructor(path: string) {
     this.db = new DatabaseSync(path)
@@ -36,17 +229,15 @@ export class ImportQueue {
       );
     `)
     this.transaction(() => {
-      const columns = new Set(
-        this.db
-          .prepare('PRAGMA table_info(import_queue)')
-          .all()
-          .map((row) => row.name)
-      )
-      if (!columns.has('state'))
+      const columns = tableColumns(this.db, 'import_queue')
+      if (!columns.has('state')) {
         this.db.exec("ALTER TABLE import_queue ADD COLUMN state TEXT NOT NULL DEFAULT 'scheduled'")
-      for (const column of ['remotePostId', 'remoteCommentId', 'error']) {
-        if (!columns.has(column)) this.db.exec(`ALTER TABLE import_queue ADD COLUMN ${column} TEXT`)
       }
+      addMissingColumns(this.db, 'import_queue', [
+        ['remotePostId', 'TEXT'],
+        ['remoteCommentId', 'TEXT'],
+        ['error', 'TEXT']
+      ])
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS scheduler_settings (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS desktop_preferences (id INTEGER PRIMARY KEY CHECK (id = 1), keepInTray INTEGER NOT NULL);
@@ -57,13 +248,40 @@ export class ImportQueue {
           channelId TEXT PRIMARY KEY REFERENCES import_channels(id),
           weekdays TEXT NOT NULL, times TEXT NOT NULL, paused INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS meta_connections (
+          id TEXT PRIMARY KEY,
+          metaUserId TEXT NOT NULL,
+          name TEXT NOT NULL,
+          appId TEXT NOT NULL,
+          configId TEXT NOT NULL,
+          graphVersion TEXT NOT NULL,
+          status TEXT NOT NULL,
+          lastError TEXT,
+          grantedScopes TEXT NOT NULL DEFAULT '[]',
+          declinedScopes TEXT NOT NULL DEFAULT '[]',
+          connectedAt TEXT NOT NULL,
+          updatedAt TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS audit_events (
+          id INTEGER PRIMARY KEY,
+          createdAt TEXT NOT NULL,
+          level TEXT NOT NULL,
+          category TEXT NOT NULL,
+          connectionId TEXT,
+          channelId TEXT,
+          queueItemId INTEGER,
+          summary TEXT NOT NULL,
+          detail TEXT
+        );
+        CREATE INDEX IF NOT EXISTS audit_events_created_idx ON audit_events(createdAt DESC, id DESC);
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
       `)
-      const preferences = this.db.prepare('PRAGMA table_info(desktop_preferences)').all()
-      if (!preferences.some((column) => column.name === 'notifications')) {
-        this.db.exec(
-          'ALTER TABLE desktop_preferences ADD COLUMN notifications INTEGER NOT NULL DEFAULT 1'
-        )
-      }
+      addMissingColumns(this.db, 'desktop_preferences', [
+        ['notifications', 'INTEGER NOT NULL DEFAULT 1']
+      ])
       if (!columns.has('locked')) {
         this.db.exec(`
           CREATE TABLE import_queue_v2 (
@@ -83,7 +301,51 @@ export class ImportQueue {
             WHERE state <> 'cancelled';
         `)
       }
+      addMissingColumns(this.db, 'import_channels', [
+        ['connectionId', 'TEXT REFERENCES meta_connections(id)'],
+        ['enabled', 'INTEGER NOT NULL DEFAULT 1'],
+        ['linkedPageId', 'TEXT'],
+        ['lastImportDir', 'TEXT']
+      ])
+      addMissingColumns(this.db, 'channel_schedules', [
+        ['excludedDates', "TEXT NOT NULL DEFAULT '[]'"],
+        ['pausedRanges', "TEXT NOT NULL DEFAULT '[]'"]
+      ])
+      addMissingColumns(this.db, 'import_queue', [
+        ['retryCount', 'INTEGER NOT NULL DEFAULT 0'],
+        ['nextRetryAt', 'TEXT'],
+        ['retryStage', 'TEXT']
+      ])
+      this.backfillLegacyConnection()
     })
+  }
+
+  private backfillLegacyConnection(): void {
+    const hasLegacyChannel = this.db
+      .prepare('SELECT 1 FROM import_channels WHERE connectionId IS NULL LIMIT 1')
+      .get()
+    if (!hasLegacyChannel) return
+    const nowIso = new Date().toISOString()
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO meta_connections (
+          id, metaUserId, name, appId, configId, graphVersion, status,
+          lastError, grantedScopes, declinedScopes, connectedAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, '[]', '[]', ?, ?)`
+      )
+      .run(
+        LEGACY_CONNECTION_ID,
+        'legacy',
+        'Kết nối Meta hiện tại',
+        process.env.META_APP_ID ?? '',
+        process.env.META_CONFIG_ID ?? '',
+        process.env.META_GRAPH_VERSION || 'v26.0',
+        nowIso,
+        nowIso
+      )
+    this.db
+      .prepare('UPDATE import_channels SET connectionId = ? WHERE connectionId IS NULL')
+      .run(LEGACY_CONNECTION_ID)
   }
 
   close(): void {
@@ -91,26 +353,369 @@ export class ImportQueue {
   }
 
   channels(): Channel[] {
-    return this.db
-      .prepare('SELECT id, name, platform FROM import_channels ORDER BY platform, name, id')
-      .all() as unknown as Channel[]
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, platform, connectionId, enabled, linkedPageId, lastImportDir
+         FROM import_channels ORDER BY platform, name, id`
+      )
+      .all() as unknown as RawChannelRow[]
+    return rows.map(decodeChannel)
   }
 
-  saveChannels(channels: Channel[], credentials = new Map<string, Buffer>()): void {
+  saveChannels(channels: ChannelInput[], credentials = new Map<string, Buffer>()): void {
     const save = this.db.prepare(`
-      INSERT INTO import_channels VALUES (@id, @name, @platform)
-      ON CONFLICT(id) DO UPDATE SET name = excluded.name
+      INSERT INTO import_channels (
+        id, name, platform, connectionId, enabled, linkedPageId, lastImportDir
+      ) VALUES (
+        @id, @name, @platform, @connectionId, @enabled, @linkedPageId, @lastImportDir
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        platform = excluded.platform,
+        connectionId = COALESCE(excluded.connectionId, import_channels.connectionId),
+        enabled = COALESCE(@enabledOverride, import_channels.enabled),
+        linkedPageId = COALESCE(excluded.linkedPageId, import_channels.linkedPageId),
+        lastImportDir = COALESCE(excluded.lastImportDir, import_channels.lastImportDir)
     `)
     this.transaction(() => {
       const saveCredentials = this.db.prepare(
         'INSERT OR REPLACE INTO channel_credentials VALUES (?, ?)'
       )
       for (const channel of channels) {
-        save.run({ ...channel })
+        save.run({
+          id: channel.id,
+          name: channel.name,
+          platform: channel.platform,
+          connectionId: channel.connectionId ?? null,
+          enabled: channel.enabled === undefined ? 1 : Number(channel.enabled),
+          enabledOverride: channel.enabled === undefined ? null : Number(channel.enabled),
+          linkedPageId: channel.linkedPageId ?? null,
+          lastImportDir: channel.lastImportDir ?? null
+        })
         const encrypted = credentials.get(channel.id)
         if (encrypted) saveCredentials.run(channel.id, encrypted)
       }
     })
+  }
+
+  /** Lists all saved Meta connections ordered by original connection time. */
+  listConnections(): MetaConnectionSummary[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, metaUserId, name, appId, configId, graphVersion, status, lastError,
+                grantedScopes, declinedScopes, connectedAt, updatedAt
+         FROM meta_connections ORDER BY connectedAt, id`
+      )
+      .all() as unknown as RawConnectionRow[]
+    return rows.map(decodeConnection)
+  }
+
+  /**
+   * Upserts a Meta connection and attaches its channels, reassigning shared Pages
+   * from previous connections without creating duplicate channel rows or dropping queues.
+   */
+  saveConnection(
+    input: SaveConnectionInput,
+    credentials = new Map<string, Buffer>(),
+    now = new Date()
+  ): SaveConnectionResult {
+    const connectionId = input.id ?? `meta:${input.metaUserId}`
+    const nowIso = now.toISOString()
+    return this.transaction(() => {
+      this.upsertConnectionRecord(connectionId, input, nowIso)
+      const { savedIds, reassignedChannelIds } = this.upsertConnectionChannels(
+        connectionId,
+        input.channels,
+        credentials
+      )
+      const connectionRow = this.db
+        .prepare(
+          `SELECT id, metaUserId, name, appId, configId, graphVersion, status, lastError,
+                  grantedScopes, declinedScopes, connectedAt, updatedAt
+           FROM meta_connections WHERE id = ?`
+        )
+        .get(connectionId) as unknown as RawConnectionRow
+      return {
+        connection: decodeConnection(connectionRow),
+        channels: this.channels().filter((channel) => savedIds.has(channel.id)),
+        reassignedChannelIds
+      }
+    })
+  }
+
+  private upsertConnectionRecord(
+    connectionId: string,
+    input: SaveConnectionInput,
+    nowIso: string
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO meta_connections (
+          id, metaUserId, name, appId, configId, graphVersion, status,
+          lastError, grantedScopes, declinedScopes, connectedAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          metaUserId = excluded.metaUserId,
+          name = excluded.name,
+          appId = excluded.appId,
+          configId = excluded.configId,
+          graphVersion = excluded.graphVersion,
+          status = 'active',
+          lastError = NULL,
+          grantedScopes = excluded.grantedScopes,
+          declinedScopes = excluded.declinedScopes,
+          updatedAt = excluded.updatedAt`
+      )
+      .run(
+        connectionId,
+        input.metaUserId,
+        input.name,
+        input.appId,
+        input.configId,
+        input.graphVersion,
+        JSON.stringify(input.grantedScopes),
+        JSON.stringify(input.declinedScopes),
+        nowIso,
+        nowIso
+      )
+  }
+
+  private upsertConnectionChannels(
+    connectionId: string,
+    channels: SaveConnectionChannelInput[],
+    credentials: Map<string, Buffer>
+  ): { savedIds: Set<string>; reassignedChannelIds: string[] } {
+    const selectExisting = this.db.prepare(
+      'SELECT connectionId, enabled, linkedPageId FROM import_channels WHERE id = ?'
+    )
+    const insertChannel = this.db.prepare(
+      `INSERT INTO import_channels (
+        id, name, platform, connectionId, enabled, linkedPageId, lastImportDir
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL)`
+    )
+    const updateChannel = this.db.prepare(
+      `UPDATE import_channels
+       SET name = ?, platform = ?, connectionId = ?, enabled = ?, linkedPageId = ?
+       WHERE id = ?`
+    )
+    const saveCredentials = this.db.prepare(
+      'INSERT OR REPLACE INTO channel_credentials VALUES (?, ?)'
+    )
+
+    const reassignedChannelIds: string[] = []
+    const savedIds = new Set<string>()
+    for (const channel of channels) {
+      savedIds.add(channel.id)
+      const existing = selectExisting.get(channel.id) as
+        { connectionId: string | null; enabled: number; linkedPageId: string | null } | undefined
+      if (existing) {
+        if (existing.connectionId !== null && existing.connectionId !== connectionId) {
+          reassignedChannelIds.push(channel.id)
+        }
+        const nextEnabled =
+          channel.enabled === undefined ? existing.enabled : Number(channel.enabled)
+        const nextLinkedPageId =
+          channel.linkedPageId === undefined ? existing.linkedPageId : channel.linkedPageId
+        updateChannel.run(
+          channel.name,
+          channel.platform,
+          connectionId,
+          nextEnabled,
+          nextLinkedPageId,
+          channel.id
+        )
+      } else {
+        insertChannel.run(
+          channel.id,
+          channel.name,
+          channel.platform,
+          connectionId,
+          channel.enabled === undefined ? 1 : Number(channel.enabled),
+          channel.linkedPageId ?? null
+        )
+      }
+      const encrypted = credentials.get(channel.id)
+      if (encrypted) saveCredentials.run(channel.id, encrypted)
+    }
+    return { savedIds, reassignedChannelIds }
+  }
+
+  /** Updates connection health status and sanitized error note. */
+  setConnectionStatus(
+    id: string,
+    status: MetaConnectionStatus,
+    lastError: string | null = null,
+    now = new Date()
+  ): void {
+    const sanitizedError = lastError === null ? null : redactSecrets(lastError)
+    this.db
+      .prepare('UPDATE meta_connections SET status = ?, lastError = ?, updatedAt = ? WHERE id = ?')
+      .run(status, sanitizedError, now.toISOString(), id)
+  }
+
+  /** Removes stored credentials for channels still owned by the connection and marks it disconnected. */
+  disconnectConnection(id: string, now = new Date()): void {
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `DELETE FROM channel_credentials
+           WHERE channelId IN (SELECT id FROM import_channels WHERE connectionId = ?)`
+        )
+        .run(id)
+      this.db
+        .prepare(
+          "UPDATE meta_connections SET status = 'disconnected', lastError = NULL, updatedAt = ? WHERE id = ?"
+        )
+        .run(now.toISOString(), id)
+    })
+  }
+
+  /** Enables or disables scheduling and UI management for a specific channel. */
+  setChannelEnabled(channelId: string, enabled: boolean): Channel {
+    const result = this.db
+      .prepare('UPDATE import_channels SET enabled = ? WHERE id = ?')
+      .run(Number(enabled), channelId)
+    if (result.changes === 0) throw new Error('Kênh đã chọn không tồn tại.')
+    return this.channels().find((channel) => channel.id === channelId)!
+  }
+
+  /** Reads persisted app settings, seeding missing Meta App defaults from environment variables. */
+  appSettings(env: Record<string, string | undefined> = process.env): AppSettings {
+    const rows = this.db.prepare('SELECT key, value FROM app_settings').all() as Array<{
+      key: string
+      value: string
+    }>
+    const map = new Map(rows.map((row) => [row.key, row.value]))
+    const seedIfMissing = (key: string, candidate: string | undefined): void => {
+      if (!map.has(key) && candidate) {
+        this.db
+          .prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)')
+          .run(key, candidate)
+        map.set(key, candidate)
+      }
+    }
+    seedIfMissing('defaultMetaAppId', env.META_APP_ID)
+    seedIfMissing('defaultMetaConfigId', env.META_CONFIG_ID)
+    seedIfMissing('defaultMetaGraphVersion', env.META_GRAPH_VERSION)
+
+    const rawConcurrency = Number(map.get('maxConcurrentUploads') ?? 2)
+    const maxConcurrentUploads =
+      Number.isInteger(rawConcurrency) && rawConcurrency >= 1 && rawConcurrency <= 5
+        ? rawConcurrency
+        : 2
+
+    return {
+      defaultMetaAppId: map.get('defaultMetaAppId') ?? '',
+      defaultMetaConfigId: map.get('defaultMetaConfigId') ?? '',
+      defaultMetaGraphVersion: map.get('defaultMetaGraphVersion') || 'v26.0',
+      maxConcurrentUploads
+    }
+  }
+
+  /** Validates and persists partial updates to app settings. */
+  updateAppSettings(patch: Partial<AppSettings>): AppSettings {
+    return this.transaction(() => {
+      const upsert = this.db.prepare(
+        `INSERT INTO app_settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      if (patch.maxConcurrentUploads !== undefined) {
+        const value = maxConcurrentUploadsSchema.parse(patch.maxConcurrentUploads)
+        upsert.run('maxConcurrentUploads', String(value))
+      }
+      if (patch.defaultMetaAppId !== undefined) {
+        upsert.run('defaultMetaAppId', patch.defaultMetaAppId.trim())
+      }
+      if (patch.defaultMetaConfigId !== undefined) {
+        upsert.run('defaultMetaConfigId', patch.defaultMetaConfigId.trim())
+      }
+      if (patch.defaultMetaGraphVersion !== undefined) {
+        const version = patch.defaultMetaGraphVersion.trim()
+        if (version) graphVersionSchema.parse(version)
+        upsert.run('defaultMetaGraphVersion', version || 'v26.0')
+      }
+      return this.appSettings()
+    })
+  }
+
+  /** Appends an audit event with secret redaction and enforces the 2,000-row retention cap. */
+  recordAudit(event: AuditEventInput, now = new Date()): void {
+    const summary = redactSecrets(event.summary)
+    const detail =
+      event.detail === undefined || event.detail === null ? null : redactSecrets(event.detail)
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO audit_events (
+            createdAt, level, category, connectionId, channelId, queueItemId, summary, detail
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          now.toISOString(),
+          event.level,
+          event.category,
+          event.connectionId ?? null,
+          event.channelId ?? null,
+          event.queueItemId ?? null,
+          summary,
+          detail
+        )
+      this.db
+        .prepare(
+          `DELETE FROM audit_events
+           WHERE id NOT IN (
+             SELECT id FROM audit_events
+             ORDER BY createdAt DESC, id DESC
+             LIMIT ?
+           )`
+        )
+        .run(MAX_AUDIT_EVENTS)
+    })
+  }
+
+  /** Queries local audit events newest-first with optional filters. */
+  listAuditEvents(filter: AuditFilter = {}): AuditEvent[] {
+    const clauses: string[] = []
+    const params: Array<string | number> = []
+
+    if (filter.connectionId !== undefined) {
+      clauses.push('connectionId = ?')
+      params.push(filter.connectionId)
+    }
+    if (filter.channelId !== undefined) {
+      clauses.push('channelId = ?')
+      params.push(filter.channelId)
+    }
+    if (filter.queueItemId !== undefined) {
+      clauses.push('queueItemId = ?')
+      params.push(filter.queueItemId)
+    }
+    if (filter.level === 'warning_or_error') {
+      clauses.push("level IN ('warning', 'error')")
+    } else if (filter.level !== undefined) {
+      clauses.push('level = ?')
+      params.push(filter.level)
+    }
+    if (filter.category !== undefined) {
+      clauses.push('category = ?')
+      params.push(filter.category)
+    }
+
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
+    const limit =
+      filter.limit !== undefined && Number.isFinite(filter.limit)
+        ? Math.max(1, Math.trunc(filter.limit))
+        : DEFAULT_AUDIT_LIMIT
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, createdAt, level, category, connectionId, channelId, queueItemId, summary, detail
+         FROM audit_events ${where}
+         ORDER BY createdAt DESC, id DESC
+         LIMIT ?`
+      )
+      .all(...params, limit) as unknown as RawAuditRow[]
+    return rows.map(decodeAuditEvent)
   }
 
   list(): QueueItem[] {
@@ -119,35 +724,70 @@ export class ImportQueue {
     )
   }
 
-  channelSchedule(id: string): ChannelSchedule {
+  channelSchedule(id: string): ChannelSchedule & {
+    excludedDates: string[]
+    pausedRanges: PausedRange[]
+  } {
     const row = this.db
-      .prepare('SELECT weekdays, times, paused FROM channel_schedules WHERE channelId = ?')
-      .get(id) as { weekdays: string; times: string; paused: number } | undefined
-    return row
-      ? channelScheduleSchema.parse({
-          weekdays: JSON.parse(row.weekdays),
-          times: JSON.parse(row.times),
-          paused: row.paused === 1
-        })
-      : structuredClone(defaultSchedule)
+      .prepare(
+        'SELECT weekdays, times, paused, excludedDates, pausedRanges FROM channel_schedules WHERE channelId = ?'
+      )
+      .get(id) as
+      | {
+          weekdays: string
+          times: string
+          paused: number
+          excludedDates: string
+          pausedRanges: string
+        }
+      | undefined
+    if (!row) {
+      return {
+        ...structuredClone(defaultSchedule),
+        excludedDates: [],
+        pausedRanges: []
+      }
+    }
+    const base = channelScheduleSchema.parse({
+      weekdays: JSON.parse(row.weekdays),
+      times: JSON.parse(row.times),
+      paused: row.paused === 1
+    })
+    const extras = normalizeScheduleExtras({
+      excludedDates: JSON.parse(row.excludedDates || '[]'),
+      pausedRanges: JSON.parse(row.pausedRanges || '[]')
+    })
+    return { ...base, ...extras }
   }
 
-  setChannelSchedule(id: string, input: ChannelSchedule, now = new Date()): ChannelSchedule {
-    const settings = channelScheduleSchema.parse(input)
-    settings.weekdays = [...new Set(settings.weekdays)].sort((a, b) => a - b)
-    settings.times = [...new Set(settings.times)].sort()
+  setChannelSchedule(
+    id: string,
+    input: ChannelSchedule,
+    now = new Date()
+  ): ChannelSchedule & { excludedDates: string[]; pausedRanges: PausedRange[] } {
+    const base = channelScheduleSchema.parse(input)
+    base.weekdays = [...new Set(base.weekdays)].sort((a, b) => a - b)
+    base.times = [...new Set(base.times)].sort()
+    const extras = normalizeScheduleExtras(input)
+    const settings = { ...base, ...extras }
     return this.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM import_channels WHERE id = ?').get(id)) {
         throw new Error('Kênh đã chọn không tồn tại.')
       }
       const previous = this.channelSchedule(id)
       this.db
-        .prepare('INSERT OR REPLACE INTO channel_schedules VALUES (?, ?, ?, ?)')
+        .prepare(
+          `INSERT OR REPLACE INTO channel_schedules (
+            channelId, weekdays, times, paused, excludedDates, pausedRanges
+          ) VALUES (?, ?, ?, ?, ?, ?)`
+        )
         .run(
           id,
           JSON.stringify(settings.weekdays),
           JSON.stringify(settings.times),
-          Number(settings.paused)
+          Number(settings.paused),
+          JSON.stringify(settings.excludedDates),
+          JSON.stringify(settings.pausedRanges)
         )
       const changed =
         String(previous.weekdays) !== String(settings.weekdays) ||
@@ -197,8 +837,9 @@ export class ImportQueue {
             "SELECT 1 FROM import_queue WHERE channelId = ? AND scheduledAt = ? AND id <> ? AND state <> 'cancelled'"
           )
           .get(target.channelId as string, slot, id)
-      )
+      ) {
         throw new Error('Kênh đã có bài ở giờ này.')
+      }
       this.db
         .prepare('UPDATE import_queue SET scheduledAt = ?, locked = 1 WHERE id = ?')
         .run(slot, id)
@@ -290,8 +931,9 @@ export class ImportQueue {
     let count = 0
     for (const row of rows) {
       if (row.state !== 'scheduled' || row.scheduledAt >= cutoff) continue
-      if (!schedules.has(row.channelId))
+      if (!schedules.has(row.channelId)) {
         schedules.set(row.channelId, this.channelSchedule(row.channelId))
+      }
       const schedule = schedules.get(row.channelId)!
       if (schedule.paused) continue
       const occupied = slots.get(row.channelId)!
@@ -309,7 +951,7 @@ export class ImportQueue {
         .prepare(
           `SELECT ${queueColumns} FROM import_queue
       WHERE ((state = 'scheduled' AND scheduledAt <= ?) OR state = 'comment_pending')
-        AND channelId NOT IN (SELECT channelId FROM channel_schedules WHERE paused = 1)
+        AND ${eligibleChannelSql}
       ORDER BY scheduledAt, id`
         )
         .all(now.toISOString())
@@ -322,7 +964,7 @@ export class ImportQueue {
         .prepare(
           `UPDATE import_queue SET state = ?, error = NULL
       WHERE id = ? AND state = ?
-        AND channelId NOT IN (SELECT channelId FROM channel_schedules WHERE paused = 1)`
+        AND ${eligibleChannelSql}`
         )
         .run(state === 'scheduled' ? 'publishing' : 'commenting', id, state).changes === 1
     )
@@ -389,8 +1031,9 @@ export class ImportQueue {
       const slots = new Map(this.channels().map(({ id }) => [id, new Set<string>()]))
       const schedules = new Map<string, ChannelSchedule>()
       for (const row of this.list()) {
-        if (row.state !== 'cancelled' && row.scheduledAt > now.toISOString())
+        if (row.state !== 'cancelled' && row.scheduledAt > now.toISOString()) {
           slots.get(row.channelId)?.add(row.scheduledAt)
+        }
       }
       const count = rows.reduce((total, row) => total + new Set(row.channelIds).size, 0)
       this.db.prepare('INSERT INTO import_batches VALUES (?, ?)').run(batchId, count)
@@ -412,14 +1055,19 @@ export class ImportQueue {
   }
 
   private transaction<T>(action: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE')
+    const depth = this.txDepth
+    const savepoint = `sp_${depth}`
+    this.db.exec(depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${savepoint}`)
+    this.txDepth++
     try {
       const result = action()
-      this.db.exec('COMMIT')
+      this.db.exec(depth === 0 ? 'COMMIT' : `RELEASE ${savepoint}`)
       return result
     } catch (error) {
-      this.db.exec('ROLLBACK')
+      this.db.exec(depth === 0 ? 'ROLLBACK' : `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`)
       throw error
+    } finally {
+      this.txDepth--
     }
   }
 }
