@@ -2,7 +2,7 @@
 
 Date: 2026-12-15
 
-Status: Proposed for review
+Status: Approved
 
 Builds on: `docs/superpowers/specs/2026-09-12-social-media-affiliate-manager-design.md`
 
