@@ -15,9 +15,17 @@ const api: ImportApi = {
   appSettings: () => ipcRenderer.invoke('import:appSettings'),
   updateAppSettings: (patch) => ipcRenderer.invoke('import:updateAppSettings', patch),
   auditEvents: (filter) => ipcRenderer.invoke('import:auditEvents', filter),
-  preview: () => ipcRenderer.invoke('import:preview'),
+  preview: (preferredChannelId) => ipcRenderer.invoke('import:preview', preferredChannelId),
   save: (input) => ipcRenderer.invoke('import:save', input),
   queue: () => ipcRenderer.invoke('import:queue'),
+  updateScheduled: (id, input) =>
+    ipcRenderer.invoke('import:updateScheduled', {
+      id,
+      caption: input.caption,
+      comment: input.comment
+    }),
+  unlockScheduled: (id) => ipcRenderer.invoke('import:unlockScheduled', id),
+  requeueReview: (id) => ipcRenderer.invoke('import:requeueReview', id),
   scheduler: () => ipcRenderer.invoke('import:scheduler'),
   setScheduler: (enabled) => ipcRenderer.invoke('import:setScheduler', enabled),
   setKeepInTray: (enabled) => ipcRenderer.invoke('import:setKeepInTray', enabled),
@@ -28,6 +36,7 @@ const api: ImportApi = {
   channelSchedule: (id) => ipcRenderer.invoke('import:channelSchedule', id),
   setChannelSchedule: (id, settings) =>
     ipcRenderer.invoke('import:setChannelSchedule', { id, settings }),
+  applyScheduleBulk: (input) => ipcRenderer.invoke('import:applyScheduleBulk', input),
   moveScheduled: (id, scheduledAt) =>
     ipcRenderer.invoke('import:moveScheduled', { id, scheduledAt }),
   cancelScheduled: (id) => ipcRenderer.invoke('import:cancelScheduled', id)

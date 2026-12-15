@@ -13,14 +13,18 @@ import type {
   ChannelSchedule,
   MetaConnectionStatus,
   MetaConnectionSummary,
-  PausedRange,
   QueueItem,
   QueueState,
   SaveConnectionChannelInput,
   SaveConnectionInput,
   SaveConnectionResult
 } from '../../shared/importTypes'
-import { channelScheduleSchema, defaultSchedule, nextSlot } from './channelSchedule'
+import {
+  defaultSchedule,
+  nextSlot,
+  normalizeChannelSchedule,
+  type NormalizedChannelSchedule
+} from './channelSchedule'
 
 type Entry = Pick<QueueItem, 'videoPath' | 'caption' | 'comment'> & { channelIds: string[] }
 
@@ -41,16 +45,6 @@ const DEFAULT_AUDIT_LIMIT = 500
 const LEGACY_CONNECTION_ID = 'legacy:default'
 export const missedGraceMs = 60_000
 
-const dateStringSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
-const pausedRangeSchema = z
-  .object({ startDate: dateStringSchema, endDate: dateStringSchema })
-  .refine((range) => range.startDate <= range.endDate, {
-    message: 'Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.'
-  })
-const scheduleExtrasSchema = z.object({
-  excludedDates: z.array(dateStringSchema).optional(),
-  pausedRanges: z.array(pausedRangeSchema).optional()
-})
 const maxConcurrentUploadsSchema = z.number().int().min(1).max(5)
 const graphVersionSchema = z.string().regex(/^v\d+\.\d+$/)
 
@@ -187,24 +181,16 @@ function decodeAuditEvent(row: RawAuditRow): AuditEvent {
   }
 }
 
-function normalizeScheduleExtras(input: { excludedDates?: unknown; pausedRanges?: unknown }): {
-  excludedDates: string[]
-  pausedRanges: PausedRange[]
-} {
-  const parsed = scheduleExtrasSchema.parse(input)
-  const excludedDates = [...new Set(parsed.excludedDates ?? [])].sort()
-  const seenRanges = new Set<string>()
-  const pausedRanges: PausedRange[] = []
-  for (const range of parsed.pausedRanges ?? []) {
-    const key = `${range.startDate}:${range.endDate}`
-    if (seenRanges.has(key)) continue
-    seenRanges.add(key)
-    pausedRanges.push({ startDate: range.startDate, endDate: range.endDate })
-  }
-  pausedRanges.sort(
-    (a, b) => a.startDate.localeCompare(b.startDate) || a.endDate.localeCompare(b.endDate)
+function scheduleSlotsChanged(
+  previous: NormalizedChannelSchedule,
+  next: NormalizedChannelSchedule
+): boolean {
+  return (
+    JSON.stringify(previous.weekdays) !== JSON.stringify(next.weekdays) ||
+    JSON.stringify(previous.times) !== JSON.stringify(next.times) ||
+    JSON.stringify(previous.excludedDates) !== JSON.stringify(next.excludedDates) ||
+    JSON.stringify(previous.pausedRanges) !== JSON.stringify(next.pausedRanges)
   )
-  return { excludedDates, pausedRanges }
 }
 
 export class ImportQueue {
@@ -579,6 +565,15 @@ export class ImportQueue {
     })
   }
 
+  /** Persists the last folder used to import workbooks/videos for a channel. */
+  setChannelLastImportDir(channelId: string, dir: string | null): void {
+    const normalized = dir === null ? null : dir.trim() || null
+    const result = this.db
+      .prepare('UPDATE import_channels SET lastImportDir = ? WHERE id = ?')
+      .run(normalized, channelId)
+    if (result.changes === 0) throw new Error('Kênh đã chọn không tồn tại.')
+  }
+
   /** Enables or disables scheduling and UI management for a specific channel. */
   setChannelEnabled(channelId: string, enabled: boolean): Channel {
     const result = this.db
@@ -733,10 +728,7 @@ export class ImportQueue {
     )
   }
 
-  channelSchedule(id: string): ChannelSchedule & {
-    excludedDates: string[]
-    pausedRanges: PausedRange[]
-  } {
+  channelSchedule(id: string): NormalizedChannelSchedule {
     const row = this.db
       .prepare(
         'SELECT weekdays, times, paused, excludedDates, pausedRanges FROM channel_schedules WHERE channelId = ?'
@@ -751,59 +743,251 @@ export class ImportQueue {
         }
       | undefined
     if (!row) {
-      return {
-        ...structuredClone(defaultSchedule),
-        excludedDates: [],
-        pausedRanges: []
-      }
+      return structuredClone(defaultSchedule)
     }
-    const base = channelScheduleSchema.parse({
+    return normalizeChannelSchedule({
       weekdays: JSON.parse(row.weekdays),
       times: JSON.parse(row.times),
-      paused: row.paused === 1
-    })
-    const extras = normalizeScheduleExtras({
+      paused: row.paused === 1,
       excludedDates: JSON.parse(row.excludedDates || '[]'),
       pausedRanges: JSON.parse(row.pausedRanges || '[]')
     })
-    return { ...base, ...extras }
   }
 
   setChannelSchedule(
     id: string,
     input: ChannelSchedule,
     now = new Date()
-  ): ChannelSchedule & { excludedDates: string[]; pausedRanges: PausedRange[] } {
-    const base = channelScheduleSchema.parse(input)
-    base.weekdays = [...new Set(base.weekdays)].sort((a, b) => a - b)
-    base.times = [...new Set(base.times)].sort()
-    const extras = normalizeScheduleExtras(input)
-    const settings = { ...base, ...extras }
+  ): NormalizedChannelSchedule {
+    const settings = normalizeChannelSchedule(input)
     return this.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM import_channels WHERE id = ?').get(id)) {
         throw new Error('Kênh đã chọn không tồn tại.')
       }
-      const previous = this.channelSchedule(id)
-      this.db
+      return this.applySingleChannelSchedule(id, settings, true, now)
+    })
+  }
+
+  /** Atomically applies schedule settings across multiple channels, reflowing each independently. */
+  applyChannelScheduleBulk(
+    settings: ChannelSchedule,
+    channelIds: string[],
+    options?: { includePaused?: boolean },
+    now = new Date()
+  ): void {
+    const normalized = normalizeChannelSchedule(settings)
+    if (channelIds.length === 0) {
+      throw new Error('Chọn ít nhất một kênh để áp dụng lịch.')
+    }
+    const uniqueIds: string[] = []
+    const seenIds = new Set<string>()
+    for (const rawId of channelIds) {
+      const id = rawId.trim()
+      if (!id) throw new Error('Mã kênh không hợp lệ.')
+      if (!seenIds.has(id)) {
+        seenIds.add(id)
+        uniqueIds.push(id)
+      }
+    }
+
+    this.transaction(() => {
+      const connectionIds = new Set<string>()
+      const selectChannel = this.db.prepare('SELECT connectionId FROM import_channels WHERE id = ?')
+      for (const channelId of uniqueIds) {
+        const row = selectChannel.get(channelId) as { connectionId: string | null } | undefined
+        if (!row) throw new Error('Kênh đã chọn không tồn tại.')
+        if (row.connectionId) connectionIds.add(row.connectionId)
+      }
+
+      const includePaused = Boolean(options?.includePaused)
+      for (const channelId of uniqueIds) {
+        this.applySingleChannelSchedule(channelId, normalized, includePaused, now)
+      }
+
+      this.recordAudit(
+        {
+          level: 'info',
+          category: 'schedule',
+          connectionId: connectionIds.size === 1 ? [...connectionIds][0] : null,
+          channelId: uniqueIds.length === 1 ? uniqueIds[0] : null,
+          summary: `Áp dụng lịch đăng hàng loạt cho ${uniqueIds.length} kênh`,
+          detail: `Kênh: ${uniqueIds.join(', ')}`
+        },
+        now
+      )
+    })
+  }
+
+  private applySingleChannelSchedule(
+    channelId: string,
+    normalized: NormalizedChannelSchedule,
+    includePaused: boolean,
+    now: Date
+  ): NormalizedChannelSchedule {
+    const previous = this.channelSchedule(channelId)
+    const nextSettings: NormalizedChannelSchedule = {
+      ...normalized,
+      paused: includePaused ? normalized.paused : previous.paused
+    }
+    this.saveChannelScheduleRow(channelId, nextSettings)
+    if (scheduleSlotsChanged(previous, nextSettings)) {
+      this.reflowChannel(channelId, now, nextSettings)
+    } else if (previous.paused && !nextSettings.paused) {
+      this.moveMissed(now, new Set([channelId]))
+    }
+    return nextSettings
+  }
+
+  private saveChannelScheduleRow(channelId: string, settings: NormalizedChannelSchedule): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO channel_schedules (
+          channelId, weekdays, times, paused, excludedDates, pausedRanges
+        ) VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        channelId,
+        JSON.stringify(settings.weekdays),
+        JSON.stringify(settings.times),
+        Number(settings.paused),
+        JSON.stringify(settings.excludedDates),
+        JSON.stringify(settings.pausedRanges)
+      )
+  }
+
+  private queueItemById(id: number): QueueItem | undefined {
+    return decodeRows(
+      this.db.prepare(`SELECT ${queueColumns} FROM import_queue WHERE id = ?`).all(id)
+    )[0]
+  }
+
+  private requireQueueItem(
+    id: number,
+    expectedState: QueueState,
+    wrongStateMessage: string
+  ): QueueItem {
+    const existing = this.queueItemById(id)
+    if (!existing) throw new Error('Không tìm thấy mục trong hàng đợi.')
+    if (existing.state !== expectedState) throw new Error(wrongStateMessage)
+    return existing
+  }
+
+  private channelConnectionId(channelId: string): string | null {
+    const row = this.db
+      .prepare('SELECT connectionId FROM import_channels WHERE id = ?')
+      .get(channelId) as { connectionId: string | null } | undefined
+    return row?.connectionId ?? null
+  }
+
+  /** Updates caption and comment for a waiting scheduled item and records an audit event. */
+  updateScheduledItem(id: number, input: { caption: string; comment: string }): QueueItem {
+    const caption = input.caption.trim()
+    const comment = input.comment.trim()
+    if (!caption || caption.length > 2200) {
+      throw new Error('Caption cần có nội dung và tối đa 2.200 ký tự.')
+    }
+    return this.transaction(() => {
+      this.requireQueueItem(id, 'scheduled', 'Chỉ có thể sửa nội dung bài đang chờ.')
+      const result = this.db
         .prepare(
-          `INSERT OR REPLACE INTO channel_schedules (
-            channelId, weekdays, times, paused, excludedDates, pausedRanges
-          ) VALUES (?, ?, ?, ?, ?, ?)`
+          "UPDATE import_queue SET caption = ?, comment = ? WHERE id = ? AND state = 'scheduled'"
         )
-        .run(
-          id,
-          JSON.stringify(settings.weekdays),
-          JSON.stringify(settings.times),
-          Number(settings.paused),
-          JSON.stringify(settings.excludedDates),
-          JSON.stringify(settings.pausedRanges)
+        .run(caption, comment, id)
+      if (result.changes !== 1) {
+        throw new Error('Chỉ có thể sửa nội dung bài đang chờ.')
+      }
+      const updated = this.queueItemById(id)!
+      this.recordAudit({
+        level: 'info',
+        category: 'schedule',
+        connectionId: this.channelConnectionId(updated.channelId),
+        channelId: updated.channelId,
+        queueItemId: id,
+        summary: `Cập nhật nội dung bài chờ #${id}`,
+        detail: updated.caption.slice(0, 120)
+      })
+      return updated
+    })
+  }
+
+  /** Clears manual slot lock on a scheduled item, reflows its channel, and records an audit event. */
+  unlockScheduledItem(id: number, now = new Date()): QueueItem {
+    return this.transaction(() => {
+      const existing = this.requireQueueItem(
+        id,
+        'scheduled',
+        'Chỉ có thể mở khóa giờ tự động cho bài đang chờ.'
+      )
+      this.db
+        .prepare("UPDATE import_queue SET locked = 0 WHERE id = ? AND state = 'scheduled'")
+        .run(id)
+      this.reflowChannel(existing.channelId, now, this.channelSchedule(existing.channelId))
+      const updated = this.queueItemById(id)!
+      this.recordAudit(
+        {
+          level: 'info',
+          category: 'schedule',
+          connectionId: this.channelConnectionId(updated.channelId),
+          channelId: updated.channelId,
+          queueItemId: id,
+          summary: `Mở khóa bài #${id} về lịch tự động`,
+          detail: `Giờ đăng mới: ${updated.scheduledAt}`
+        },
+        now
+      )
+      return updated
+    })
+  }
+
+  /** Requeues a review item without remotePostId to the next free future slot on its channel. */
+  requeueReviewItem(id: number, now = new Date()): QueueItem {
+    return this.transaction(() => {
+      const existing = this.requireQueueItem(
+        id,
+        'review',
+        'Chỉ có thể xếp lại lịch cho bài đang ở trạng thái cần kiểm tra.'
+      )
+      if (existing.remotePostId !== null) {
+        throw new Error('Bài này đã có ID bài đăng trên Meta, không thể xếp lịch đăng lại.')
+      }
+      const occupiedRows = this.db
+        .prepare(
+          "SELECT scheduledAt FROM import_queue WHERE channelId = ? AND state <> 'cancelled' AND id <> ?"
         )
-      const changed =
-        String(previous.weekdays) !== String(settings.weekdays) ||
-        String(previous.times) !== String(settings.times)
-      if (changed) this.reflowChannel(id, now, settings)
-      else if (previous.paused && !settings.paused) this.moveMissed(now, new Set([id]))
-      return settings
+        .all(existing.channelId, id) as Array<{ scheduledAt: string }>
+      const occupied = new Set(occupiedRows.map((row) => row.scheduledAt))
+      const schedule = this.channelSchedule(existing.channelId)
+      const slot = nextSlot(now.getTime(), occupied, schedule)
+      const result = this.db
+        .prepare(
+          `UPDATE import_queue
+           SET state = 'scheduled',
+               scheduledAt = ?,
+               locked = 0,
+               error = NULL,
+               retryCount = 0,
+               nextRetryAt = NULL,
+               retryStage = NULL
+           WHERE id = ? AND state = 'review' AND remotePostId IS NULL`
+        )
+        .run(slot, id)
+      if (result.changes !== 1) {
+        throw new Error('Không thể xếp lại lịch cho bài này.')
+      }
+      const updated = this.queueItemById(id)!
+      this.recordAudit(
+        {
+          level: 'info',
+          category: 'schedule',
+          connectionId: this.channelConnectionId(updated.channelId),
+          channelId: updated.channelId,
+          queueItemId: id,
+          summary: `Xếp lại lịch đăng cho bài cần kiểm tra #${id}`,
+          detail: `Giờ đăng mới: ${slot}`
+        },
+        now
+      )
+      return updated
     })
   }
 

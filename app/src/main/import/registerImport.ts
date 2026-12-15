@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { connectMetaAccount } from '../meta/connectAccount'
@@ -65,6 +67,8 @@ export function registerImport(
   onResumeScheduler?: () => void
 ): void {
   let preview: ImportPreview | null = null
+  let previewWorkbookDir: string | null = null
+  let previewPreferredChannelId: string | undefined
   let busy = false
 
   function register<T>(name: string, run: (window: BrowserWindow, input: unknown) => T): void {
@@ -107,6 +111,22 @@ export function registerImport(
   )
   register('auditEvents', (_window, input) => queue.listAuditEvents(auditFilterSchema.parse(input)))
   register('queue', () => queue.list())
+  register('updateScheduled', (_window, input) => {
+    const { id, caption, comment } = z
+      .object({
+        id: z.number().int().positive(),
+        caption: z.string().max(10_000),
+        comment: z.string().max(10_000)
+      })
+      .parse(input)
+    return queue.updateScheduledItem(id, { caption, comment })
+  })
+  register('unlockScheduled', (_window, input) =>
+    queue.unlockScheduledItem(z.number().int().positive().parse(input))
+  )
+  register('requeueReview', (_window, input) =>
+    queue.requeueReviewItem(z.number().int().positive().parse(input))
+  )
   register('resumeInstagram', (_window, input) =>
     exclusive(() => resumeInstagram(queue, z.number().int().positive().parse(input)))
   )
@@ -118,6 +138,16 @@ export function registerImport(
       .object({ id: z.string().max(128), settings: channelScheduleSchema })
       .parse(input)
     return queue.setChannelSchedule(id, settings)
+  })
+  register('applyScheduleBulk', (_window, input) => {
+    const { settings, channelIds, includePaused } = z
+      .object({
+        settings: channelScheduleSchema,
+        channelIds: z.array(z.string().trim().min(1).max(128)).min(1).max(500),
+        includePaused: z.boolean().optional()
+      })
+      .parse(input)
+    queue.applyChannelScheduleBulk(settings, channelIds, { includePaused })
   })
   register('moveScheduled', (_window, input) => {
     const { id, scheduledAt } = z
@@ -198,21 +228,31 @@ export function registerImport(
       detail: `App ${existing.appId}`
     })
   })
-  register('preview', (window) =>
+  register('preview', (window, input) =>
     exclusive(async () => {
+      const preferredChannelId = z.string().trim().min(1).max(128).optional().parse(input)
+      const savedDir = preferredChannelId
+        ? (queue.channels().find((channel) => channel.id === preferredChannelId)?.lastImportDir ??
+          null)
+        : null
+      const defaultPath = savedDir && existsSync(savedDir) ? savedDir : undefined
       const workbook = await dialog.showOpenDialog(window, {
         title: 'Chọn file Excel',
+        ...(defaultPath ? { defaultPath } : {}),
         properties: ['openFile'],
         filters: [{ name: 'Excel', extensions: ['xlsx'] }]
       })
       if (workbook.canceled) return null
       const folder = await dialog.showOpenDialog(window, {
         title: 'Chọn thư mục chứa video',
+        ...(defaultPath ? { defaultPath } : {}),
         properties: ['openDirectory']
       })
       if (folder.canceled) return null
       const rows = await readImport(workbook.filePaths[0], folder.filePaths[0])
       preview = { id: randomUUID(), rows }
+      previewWorkbookDir = dirname(workbook.filePaths[0])
+      previewPreferredChannelId = preferredChannelId
       return preview
     })
   )
@@ -240,7 +280,25 @@ export function registerImport(
           channelIds: assignments.get(row.rowNumber)!
         })
       }
-      return queue.add(request.id, entries)
+      const count = queue.add(request.id, entries)
+      if (previewWorkbookDir) {
+        const channelIds = new Set<string>()
+        for (const entry of entries) {
+          for (const channelId of entry.channelIds) {
+            channelIds.add(channelId)
+          }
+        }
+        if (
+          previewPreferredChannelId &&
+          queue.channels().some((channel) => channel.id === previewPreferredChannelId)
+        ) {
+          channelIds.add(previewPreferredChannelId)
+        }
+        for (const channelId of channelIds) {
+          queue.setChannelLastImportDir(channelId, previewWorkbookDir)
+        }
+      }
+      return count
     })
   )
 }

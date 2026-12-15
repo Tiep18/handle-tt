@@ -87,3 +87,165 @@ it('moves a waiting item, rejects collisions, and frees a cancelled slot', async
     queue.close()
   }
 })
+
+it('skips excludedDates and pausedRanges in Vietnam UTC+07 and reflows waiting items', async () => {
+  const { nextSlot, channelScheduleSchema } =
+    await import('../../../src/main/import/channelSchedule')
+  const { ImportQueue } = await import('../../../src/main/import/importQueue')
+
+  const slot = nextSlot(now.getTime(), new Set(), {
+    weekdays: [0, 1, 2, 3, 4, 5, 6],
+    times: ['09:00', '12:00', '19:00'],
+    paused: false,
+    excludedDates: ['2026-12-11'],
+    pausedRanges: [{ startDate: '2026-12-12', endDate: '2026-12-13' }]
+  })
+  expect(slot).toBe('2026-12-14T02:00:00.000Z')
+
+  // 2026-12-10T18:00:00.000Z is 2026-12-11 01:00 in Vietnam (UTC+07)
+  const lateUtcSlot = nextSlot(Date.parse('2026-12-10T18:00:00.000Z'), new Set(), {
+    weekdays: [0, 1, 2, 3, 4, 5, 6],
+    times: ['09:00'],
+    paused: false,
+    excludedDates: ['2026-12-10']
+  })
+  expect(lateUtcSlot).toBe('2026-12-11T02:00:00.000Z')
+
+  // Updating excludedDates/pausedRanges via setChannelSchedule reflows unlocked scheduled items
+  const queue = new ImportQueue(':memory:')
+  try {
+    queue.saveChannels([
+      { id: fb, name: 'Page', platform: 'facebook' },
+      { id: ig, name: 'Instagram', platform: 'instagram' }
+    ])
+    queue.add(
+      'holiday-batch',
+      [{ channelIds: [fb, ig], videoPath: 'clip.mp4', caption: 'Holiday', comment: '' }],
+      now
+    )
+
+    const saved = queue.setChannelSchedule(
+      fb,
+      {
+        weekdays: [0, 1, 2, 3, 4, 5, 6],
+        times: ['09:00'],
+        paused: false,
+        excludedDates: ['2026-12-11'],
+        pausedRanges: [{ startDate: '2026-12-12', endDate: '2026-12-13' }]
+      },
+      now
+    )
+    expect(saved.excludedDates).toEqual(['2026-12-11'])
+    expect(saved.pausedRanges).toEqual([{ startDate: '2026-12-12', endDate: '2026-12-13' }])
+    expect(queue.list().find((i) => i.channelId === fb)?.scheduledAt).toBe(
+      '2026-12-14T02:00:00.000Z'
+    )
+    expect(queue.list().find((i) => i.channelId === ig)?.scheduledAt).toBe(
+      '2026-12-11T02:00:00.000Z'
+    )
+
+    expect(() =>
+      channelScheduleSchema.parse({
+        weekdays: [1],
+        times: ['09:00'],
+        paused: false,
+        excludedDates: ['2026-02-31']
+      })
+    ).toThrow()
+  } finally {
+    queue.close()
+  }
+})
+
+it('rejects impossible calendar dates, inverted pause ranges, and schedules blocked beyond 730 days', async () => {
+  const { channelScheduleSchema, nextSlot } =
+    await import('../../../src/main/import/channelSchedule')
+  const { ImportQueue } = await import('../../../src/main/import/importQueue')
+
+  expect(() =>
+    channelScheduleSchema.parse({
+      weekdays: [1],
+      times: ['09:00'],
+      paused: false,
+      excludedDates: ['2026-02-31']
+    })
+  ).toThrow()
+
+  expect(() =>
+    channelScheduleSchema.parse({
+      weekdays: [1],
+      times: ['09:00'],
+      paused: false,
+      pausedRanges: [{ startDate: '2026-12-20', endDate: '2026-12-10' }]
+    })
+  ).toThrow()
+
+  const validLeap = channelScheduleSchema.parse({
+    weekdays: [4],
+    times: ['09:00'],
+    paused: false,
+    excludedDates: ['2024-02-29']
+  })
+  expect(validLeap.excludedDates).toEqual(['2024-02-29'])
+
+  expect(() =>
+    nextSlot(now.getTime(), new Set(), {
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+      times: ['09:00'],
+      paused: false,
+      pausedRanges: [{ startDate: '2026-12-11', endDate: '2029-02-20' }]
+    })
+  ).toThrow(
+    'Không tìm được khung giờ trống trong 730 ngày tới. Kiểm tra ngày chạy, ngày nghỉ hoặc khoảng tạm dừng.'
+  )
+
+  const queue = new ImportQueue(':memory:')
+  try {
+    queue.saveChannels([{ id: fb, name: 'Page', platform: 'facebook' }])
+    queue.add(
+      'blocked-batch',
+      [{ channelIds: [fb], videoPath: 'clip.mp4', caption: 'Blocked', comment: '' }],
+      now
+    )
+    expect(() =>
+      queue.setChannelSchedule(
+        fb,
+        {
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+          times: ['09:00'],
+          paused: false,
+          excludedDates: ['2026-02-31']
+        },
+        now
+      )
+    ).toThrow()
+    expect(() =>
+      queue.setChannelSchedule(
+        fb,
+        {
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+          times: ['09:00'],
+          paused: false,
+          pausedRanges: [{ startDate: '2026-12-15', endDate: '2026-12-10' }]
+        },
+        now
+      )
+    ).toThrow()
+    expect(() =>
+      queue.setChannelSchedule(
+        fb,
+        {
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+          times: ['09:00'],
+          paused: false,
+          pausedRanges: [{ startDate: '2026-12-11', endDate: '2029-02-20' }]
+        },
+        now
+      )
+    ).toThrow(/730 ngày/)
+    // Rolled back cleanly so previous schedule remains intact
+    expect(queue.channelSchedule(fb).pausedRanges).toEqual([])
+  } finally {
+    queue.close()
+  }
+})

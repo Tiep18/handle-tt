@@ -174,13 +174,16 @@ export interface ImportApi {
   appSettings(): Promise<AppSettings>
   updateAppSettings(patch: Partial<AppSettings>): Promise<AppSettings>
   auditEvents(filter?: AuditFilter): Promise<AuditEvent[]>
-  preview(): Promise<ImportPreview | null>
+  preview(preferredChannelId?: string): Promise<ImportPreview | null>
   save(input: {
     id: string
     acceptWarnings: boolean
     rows: { rowNumber: number; channelIds: string[] }[]
   }): Promise<number>
   queue(): Promise<QueueItem[]>
+  updateScheduled(id: number, input: { caption: string; comment: string }): Promise<QueueItem>
+  unlockScheduled(id: number): Promise<QueueItem>
+  requeueReview(id: number): Promise<QueueItem>
   scheduler(): Promise<SchedulerSettings>
   setScheduler(enabled: boolean): Promise<SchedulerSettings>
   setKeepInTray(enabled: boolean): Promise<SchedulerSettings>
@@ -190,6 +193,11 @@ export interface ImportApi {
   resumeInstagram(id: number): Promise<string>
   channelSchedule(id: string): Promise<ChannelSchedule>
   setChannelSchedule(id: string, settings: ChannelSchedule): Promise<ChannelSchedule>
+  applyScheduleBulk(input: {
+    settings: ChannelSchedule
+    channelIds: string[]
+    includePaused?: boolean
+  }): Promise<void>
   moveScheduled(id: number, scheduledAt: string): Promise<void>
   cancelScheduled(id: number): Promise<void>
 }
