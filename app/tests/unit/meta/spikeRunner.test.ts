@@ -37,6 +37,8 @@ it('parses a complete live-spike configuration', () => {
 it('explains that Business Portfolio discovery needs business_management', () => {
   expect(
     buildPageNotFoundMessage({
+      metaUserId: 'user-1',
+      metaUserName: 'Alice Nguyen',
       userAccessToken: 'secret-token',
       grantedPermissions: ['pages_show_list'],
       declinedPermissions: [],

@@ -3,7 +3,18 @@ import type { ImportApi } from '../shared/importTypes'
 
 const api: ImportApi = {
   channels: () => ipcRenderer.invoke('import:channels'),
+  connections: () => ipcRenderer.invoke('import:connections'),
   connect: () => ipcRenderer.invoke('import:connect'),
+  connectAccount: (config) => ipcRenderer.invoke('import:connectAccount', config),
+  reconnectConnection: (connectionId) =>
+    ipcRenderer.invoke('import:reconnectConnection', connectionId),
+  disconnectConnection: (connectionId) =>
+    ipcRenderer.invoke('import:disconnectConnection', connectionId),
+  setChannelEnabled: (channelId, enabled) =>
+    ipcRenderer.invoke('import:setChannelEnabled', { channelId, enabled }),
+  appSettings: () => ipcRenderer.invoke('import:appSettings'),
+  updateAppSettings: (patch) => ipcRenderer.invoke('import:updateAppSettings', patch),
+  auditEvents: (filter) => ipcRenderer.invoke('import:auditEvents', filter),
   preview: () => ipcRenderer.invoke('import:preview'),
   save: (input) => ipcRenderer.invoke('import:save', input),
   queue: () => ipcRenderer.invoke('import:queue'),

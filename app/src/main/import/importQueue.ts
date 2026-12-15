@@ -428,6 +428,15 @@ export class ImportQueue {
         input.channels,
         credentials
       )
+      if (connectionId !== LEGACY_CONNECTION_ID) {
+        this.db
+          .prepare(
+            `DELETE FROM meta_connections
+             WHERE id = ?
+               AND NOT EXISTS (SELECT 1 FROM import_channels WHERE connectionId = ?)`
+          )
+          .run(LEGACY_CONNECTION_ID, LEGACY_CONNECTION_ID)
+      }
       const connectionRow = this.db
         .prepare(
           `SELECT id, metaUserId, name, appId, configId, graphVersion, status, lastError,

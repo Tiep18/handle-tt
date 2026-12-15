@@ -34,6 +34,8 @@ export interface MetaPageConnection {
 }
 
 export interface MetaConnection {
+  metaUserId: string
+  metaUserName: string
   userAccessToken: string
   grantedPermissions: string[]
   declinedPermissions: string[]
@@ -65,6 +67,11 @@ interface PermissionsResponse {
   data: Array<{ permission: string; status: string }>
 }
 
+interface MeResponse {
+  id: string
+  name?: string
+}
+
 interface BusinessesResponse {
   data: Array<{ id: string; name: string }>
 }
@@ -92,12 +99,18 @@ export class MetaAuthService {
       accessToken: userAccessToken,
       fetchImpl: this.#fetch
     })
-    const [permissions, accounts] = await Promise.all([
+    const [me, permissions, accounts] = await Promise.all([
+      client.requestJson<MeResponse>('/me', {
+        query: { fields: 'id,name' }
+      }),
       client.requestJson<PermissionsResponse>('/me/permissions'),
       client.requestJson<AccountsResponse>('/me/accounts', {
         query: { fields: 'id,name,tasks,access_token,instagram_business_account' }
       })
     ])
+    if (!me?.id) {
+      throw new Error('Meta không trả về định danh tài khoản.')
+    }
     const grantedPermissions = permissions.data
       .filter(({ status }) => status === 'granted')
       .map(({ permission }) => permission)
@@ -116,6 +129,8 @@ export class MetaAuthService {
     }
 
     return {
+      metaUserId: me.id,
+      metaUserName: me.name?.trim() || me.id,
       userAccessToken,
       grantedPermissions,
       declinedPermissions: permissions.data

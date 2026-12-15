@@ -35,6 +35,12 @@ export function metaPublisher(
       ): Promise<{ status: string; detail?: string; remotePostId?: string }>
     })
   | null {
+  const channel = queue.channels().find((item) => item.id === channelId)
+  if (!channel || !channel.enabled) return null
+  if (channel.connectionId) {
+    const connection = queue.listConnections().find((item) => item.id === channel.connectionId)
+    if (!connection || connection.status !== 'active') return null
+  }
   const encrypted = queue.credentials(channelId)
   if (!encrypted || !canStoreCredentials()) return null
   let account: z.infer<typeof credentials>

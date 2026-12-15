@@ -27,7 +27,12 @@ it('builds a Facebook Login for Business desktop authorization URL', () => {
 it('authorizes in the desktop window and discovers Page and Instagram channels', async () => {
   let authorizationUrl = ''
   const fetchImpl: typeof fetch = async (input) => {
-    if (input.toString().includes('/me/permissions')) {
+    const url = new URL(input.toString())
+    if (url.pathname.endsWith('/me')) {
+      expect(url.searchParams.get('fields')).toBe('id,name')
+      return Response.json({ id: 'user-1', name: 'Alice Nguyen' })
+    }
+    if (url.pathname.endsWith('/me/permissions')) {
       return Response.json({
         data: [
           { permission: 'pages_show_list', status: 'granted' },
@@ -35,17 +40,20 @@ it('authorizes in the desktop window and discovers Page and Instagram channels',
         ]
       })
     }
-    return Response.json({
-      data: [
-        {
-          id: 'page-1',
-          name: 'Affiliate Page',
-          access_token: 'page-token',
-          tasks: ['CREATE_CONTENT', 'MODERATE'],
-          instagram_business_account: { id: 'ig-1' }
-        }
-      ]
-    })
+    if (url.pathname.endsWith('/me/accounts')) {
+      return Response.json({
+        data: [
+          {
+            id: 'page-1',
+            name: 'Affiliate Page',
+            access_token: 'page-token',
+            tasks: ['CREATE_CONTENT', 'MODERATE'],
+            instagram_business_account: { id: 'ig-1' }
+          }
+        ]
+      })
+    }
+    return Response.json({ error: { message: 'Unexpected request' } }, { status: 404 })
   }
   const service = new MetaAuthService(
     { appId: 'app-123', configId: 'config-123', graphVersion: 'v26.0' },
@@ -61,6 +69,8 @@ it('authorizes in the desktop window and discovers Page and Instagram channels',
   const connection = await service.connect()
 
   expect(new URL(authorizationUrl).searchParams.get('config_id')).toBe('config-123')
+  expect(connection.metaUserId).toBe('user-1')
+  expect(connection.metaUserName).toBe('Alice Nguyen')
   expect(connection.grantedPermissions).toEqual(['pages_show_list'])
   expect(connection.declinedPermissions).toEqual(['instagram_basic'])
   expect(connection.pages).toEqual([
@@ -80,6 +90,9 @@ it('discovers Pages owned by a Business Portfolio when me/accounts is empty', as
     const url = new URL(input.toString())
     requestedPaths.push(url.pathname)
 
+    if (url.pathname.endsWith('/me')) {
+      return Response.json({ id: 'user-1', name: 'Alice Nguyen' })
+    }
     if (url.pathname.endsWith('/me/permissions')) {
       return Response.json({
         data: [
@@ -114,6 +127,8 @@ it('discovers Pages owned by a Business Portfolio when me/accounts is empty', as
 
   const connection = await service.connect()
 
+  expect(connection.metaUserId).toBe('user-1')
+  expect(connection.metaUserName).toBe('Alice Nguyen')
   expect(requestedPaths).toContain('/v26.0/me/businesses')
   expect(requestedPaths).toContain('/v26.0/business-1/owned_pages')
   expect(connection.pages).toEqual([

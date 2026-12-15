@@ -161,7 +161,19 @@ export interface SchedulerSettings {
 
 export interface ImportApi {
   channels(): Promise<Channel[]>
+  connections(): Promise<MetaConnectionSummary[]>
   connect(): Promise<Channel[]>
+  connectAccount(config?: {
+    appId: string
+    configId: string
+    graphVersion: string
+  }): Promise<SaveConnectionResult>
+  reconnectConnection(connectionId: string): Promise<SaveConnectionResult>
+  disconnectConnection(connectionId: string): Promise<void>
+  setChannelEnabled(channelId: string, enabled: boolean): Promise<Channel>
+  appSettings(): Promise<AppSettings>
+  updateAppSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+  auditEvents(filter?: AuditFilter): Promise<AuditEvent[]>
   preview(): Promise<ImportPreview | null>
   save(input: {
     id: string

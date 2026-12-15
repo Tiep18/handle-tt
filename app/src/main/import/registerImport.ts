@@ -2,13 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { MetaAuthService } from '../meta/metaAuthService'
-import { authorizeMetaInElectron } from '../meta/electronOAuthWindow'
-import type { ChannelInput, ImportPreview, SchedulerSettings } from '../../shared/importTypes'
+import { connectMetaAccount } from '../meta/connectAccount'
+import type { ImportPreview, SchedulerSettings } from '../../shared/importTypes'
 import { ImportQueue } from './importQueue'
 import { maxImportRows, readImport } from './readImport'
 import { channelScheduleSchema } from './channelSchedule'
-import { canStoreCredentials, encryptCredentials } from '../scheduler/metaPublisher'
+import { canStoreCredentials } from '../scheduler/metaPublisher'
 import { resumeInstagram } from '../scheduler/resumeInstagram'
 import { loginLaunchOptions } from '../desktopOperations'
 
@@ -25,6 +24,38 @@ const selection = z.object({
     .min(1)
     .max(maxImportRows)
 })
+
+const connectionIdSchema = z.string().trim().min(1).max(128)
+const connectAccountConfigSchema = z
+  .object({
+    appId: z.string().trim().max(128),
+    configId: z.string().trim().max(128),
+    graphVersion: z.string().trim().max(32)
+  })
+  .optional()
+const appSettingsPatchSchema = z.object({
+  defaultMetaAppId: z.string().trim().max(128).optional(),
+  defaultMetaConfigId: z.string().trim().max(128).optional(),
+  defaultMetaGraphVersion: z
+    .string()
+    .trim()
+    .max(32)
+    .refine((value) => value === '' || /^v\d+\.\d+$/.test(value), {
+      message: 'Graph API Version phải có dạng v26.0.'
+    })
+    .optional(),
+  maxConcurrentUploads: z.number().int().min(1).max(5).optional()
+})
+const auditFilterSchema = z
+  .object({
+    connectionId: z.string().max(128).optional(),
+    channelId: z.string().max(128).optional(),
+    queueItemId: z.number().int().positive().optional(),
+    level: z.enum(['info', 'warning', 'error', 'warning_or_error']).optional(),
+    category: z.enum(['auth', 'import', 'schedule', 'publish', 'comment', 'system']).optional(),
+    limit: z.number().int().min(1).max(2000).optional()
+  })
+  .optional()
 
 export function registerImport(
   queue: ImportQueue,
@@ -59,6 +90,21 @@ export function registerImport(
   }
 
   register('channels', () => queue.channels())
+  register('connections', () => queue.listConnections())
+  register('setChannelEnabled', (_window, input) => {
+    const { channelId, enabled } = z
+      .object({
+        channelId: z.string().trim().min(1).max(128),
+        enabled: z.boolean()
+      })
+      .parse(input)
+    return queue.setChannelEnabled(channelId, enabled)
+  })
+  register('appSettings', () => queue.appSettings(process.env))
+  register('updateAppSettings', (_window, input) =>
+    queue.updateAppSettings(appSettingsPatchSchema.parse(input))
+  )
+  register('auditEvents', (_window, input) => queue.listAuditEvents(auditFilterSchema.parse(input)))
   register('queue', () => queue.list())
   register('resumeInstagram', (_window, input) =>
     exclusive(() => resumeInstagram(queue, z.number().int().positive().parse(input)))
@@ -125,45 +171,31 @@ export function registerImport(
   })
   register('connect', () =>
     exclusive(async () => {
-      const {
-        META_APP_ID: appId,
-        META_CONFIG_ID: configId,
-        META_GRAPH_VERSION: graphVersion
-      } = process.env
-      if (!appId || !configId || !graphVersion || !/^v\d+\.\d+$/.test(graphVersion)) {
-        throw new Error('Kiểm tra META_APP_ID, META_CONFIG_ID và META_GRAPH_VERSION trong .env.')
-      }
-      if (!canStoreCredentials()) throw new Error('Hệ điều hành chưa có kho lưu token an toàn.')
-      const { pages, userAccessToken } = await new MetaAuthService(
-        { appId, configId, graphVersion },
-        { authorize: authorizeMetaInElectron }
-      ).connect()
-      const channels: ChannelInput[] = []
-      const credentials = new Map<string, Buffer>()
-      for (const page of pages) {
-        if (!page.accessToken) continue
-        const encrypted = encryptCredentials({
-          graphVersion,
-          pageToken: page.accessToken,
-          userToken: userAccessToken
-        })
-        credentials.set(`facebook:${page.id}`, encrypted)
-        channels.push({ id: `facebook:${page.id}`, name: page.name, platform: 'facebook' })
-        if (page.instagramAccountId) {
-          credentials.set(`instagram:${page.instagramAccountId}`, encrypted)
-          channels.push({
-            id: `instagram:${page.instagramAccountId}`,
-            name: `Instagram · ${page.name}`,
-            platform: 'instagram'
-          })
-        }
-      }
-      if (!channels.length)
-        throw new Error('Meta chưa trả về kênh nào. Kiểm tra quyền và Trang đã chọn.')
-      queue.saveChannels(channels, credentials)
+      await connectMetaAccount(queue, { env: process.env })
       return queue.channels()
     })
   )
+  register('connectAccount', (_window, input) => {
+    const config = connectAccountConfigSchema.parse(input)
+    return exclusive(() => connectMetaAccount(queue, { config, env: process.env }))
+  })
+  register('reconnectConnection', (_window, input) => {
+    const connectionId = connectionIdSchema.parse(input)
+    return exclusive(() => connectMetaAccount(queue, { connectionId, env: process.env }))
+  })
+  register('disconnectConnection', (_window, input) => {
+    const connectionId = connectionIdSchema.parse(input)
+    const existing = queue.listConnections().find((item) => item.id === connectionId)
+    if (!existing) throw new Error('Không tìm thấy kết nối Meta.')
+    queue.disconnectConnection(connectionId)
+    queue.recordAudit({
+      level: 'info',
+      category: 'auth',
+      connectionId,
+      summary: `Ngắt kết nối tài khoản Meta: ${existing.name}`,
+      detail: `App ${existing.appId}`
+    })
+  })
   register('preview', (window) =>
     exclusive(async () => {
       const workbook = await dialog.showOpenDialog(window, {
