@@ -64,9 +64,10 @@ export function QueueItemDrawer({
   onRequeueReview,
   onLoadAuditEvents
 }: QueueItemDrawerProps): React.JSX.Element {
-  const itemKey = item
-    ? `${item.id}\0${item.caption}\0${item.comment}\0${item.scheduledAt}\0${item.state}\0${item.locked}`
-    : ''
+  const itemKey =
+    open && item
+      ? `1\0${item.id}\0${item.caption}\0${item.comment}\0${item.scheduledAt}\0${item.state}\0${item.locked}`
+      : '0'
   const [draft, setDraft] = useState<{
     key: string
     caption: string
@@ -104,12 +105,19 @@ export function QueueItemDrawer({
     }
   }, [open, itemId, itemKey])
 
-  const activeDraft = item && draft?.key === itemKey ? draft : null
+  const activeDraft = open && item && draft?.key === itemKey ? draft : null
   const caption = activeDraft?.caption ?? item?.caption ?? ''
   const comment = activeDraft?.comment ?? item?.comment ?? ''
   const moveTime = activeDraft?.moveTime ?? (item ? formatVietnamInputTime(item.scheduledAt) : '')
-  const activeFeedback = item && feedback?.itemId === item.id ? feedback : null
+  const activeFeedback = open && item && feedback?.itemId === item.id ? feedback : null
   const effectiveBusy = busy || submitting
+
+  function handleClose(): void {
+    if (effectiveBusy) return
+    setDraft(null)
+    setFeedback(null)
+    onClose()
+  }
 
   function updateDraft(
     patch: Partial<{ caption: string; comment: string; moveTime: string }>
@@ -192,9 +200,7 @@ export function QueueItemDrawer({
       open={open && item !== null}
       destroyOnHidden
       mask={{ closable: !effectiveBusy }}
-      onClose={() => {
-        if (!effectiveBusy) onClose()
-      }}
+      onClose={handleClose}
     >
       {item && (
         <div className="drawer-stack">
@@ -433,26 +439,34 @@ export function QueueItemDrawer({
           {item.state === 'review' && (
             <section className="drawer-section" aria-label="Xử lý bài cần kiểm tra">
               <Typography.Text strong>Khôi phục bài cần kiểm tra</Typography.Text>
-              {item.channelId.startsWith('instagram:') && instagramUploadContainer(item.error) && (
-                <div>
-                  <Button
-                    disabled={effectiveBusy}
-                    onClick={() =>
-                      void runAction(async () => {
-                        const result = await onResumeInstagram(item.id)
-                        if (typeof result === 'string' && result) {
-                          setFeedback({ itemId: item.id, error: '', notice: result })
-                        }
-                      })
-                    }
-                  >
-                    Kiểm tra phiên Instagram
-                  </Button>
-                </div>
-              )}
-
-              {!item.remotePostId && (
+              {item.remotePostId ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="Bài đã có ID trên Meta"
+                  description={`Reel đã được tạo trên Meta (${item.remotePostId}). Vui lòng kiểm tra trực tiếp trên Facebook/Instagram trước khi thao tác thêm; không thể tự xếp lại lịch để tránh đăng trùng.`}
+                />
+              ) : (
                 <>
+                  {item.channelId.startsWith('instagram:') &&
+                    instagramUploadContainer(item.error) && (
+                      <div>
+                        <Button
+                          disabled={effectiveBusy}
+                          onClick={() =>
+                            void runAction(async () => {
+                              const result = await onResumeInstagram(item.id)
+                              if (typeof result === 'string' && result) {
+                                setFeedback({ itemId: item.id, error: '', notice: result })
+                              }
+                            })
+                          }
+                        >
+                          Kiểm tra phiên Instagram
+                        </Button>
+                      </div>
+                    )}
+
                   <Alert
                     type="warning"
                     showIcon

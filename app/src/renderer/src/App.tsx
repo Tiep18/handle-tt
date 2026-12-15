@@ -53,19 +53,45 @@ function App(): React.JSX.Element {
     undefined
   )
   const [importSessionKey, setImportSessionKey] = useState(0)
+  const [auditSessionKey, setAuditSessionKey] = useState(0)
   const [busy, setBusy] = useState(true)
   const [auditLoading, setAuditLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
   const auditFilterRef = useRef<AuditFilter>({})
+  const auditRequestIdRef = useRef(0)
 
   const loadItemAuditEvents = useCallback(
     (queueItemId: number) => window.api.auditEvents({ queueItemId, limit: 20 }),
     []
   )
 
+  const loadAuditEvents = useCallback((nextFilter: AuditFilter): void => {
+    auditFilterRef.current = nextFilter
+    const requestId = ++auditRequestIdRef.current
+    setAuditLoading(true)
+    void window.api
+      .auditEvents(nextFilter)
+      .then((events) => {
+        if (auditRequestIdRef.current === requestId) {
+          setAuditEvents(events)
+        }
+      })
+      .catch((reason) => {
+        if (auditRequestIdRef.current === requestId) {
+          setError(formatIpcError(reason))
+        }
+      })
+      .finally(() => {
+        if (auditRequestIdRef.current === requestId) {
+          setAuditLoading(false)
+        }
+      })
+  }, [])
+
   const refreshState = useCallback(async (includeSchedules = false): Promise<void> => {
+    const requestId = auditRequestIdRef.current
     const [nextConnections, nextChannels, nextQueue, nextScheduler, nextAppSettings, nextEvents] =
       await Promise.all([
         window.api.connections(),
@@ -80,7 +106,9 @@ function App(): React.JSX.Element {
     setQueue(nextQueue)
     setScheduler(nextScheduler)
     setAppSettings(nextAppSettings)
-    setAuditEvents(nextEvents)
+    if (auditRequestIdRef.current === requestId) {
+      setAuditEvents(nextEvents)
+    }
     if (includeSchedules) {
       setChannelSchedules(await fetchChannelSchedules(nextChannels))
     }
@@ -97,6 +125,7 @@ function App(): React.JSX.Element {
       })
 
     const timer = setInterval(() => {
+      const requestId = auditRequestIdRef.current
       void Promise.all([
         window.api.queue(),
         window.api.scheduler(),
@@ -108,7 +137,9 @@ function App(): React.JSX.Element {
           setQueue(nextQueue)
           setScheduler(nextScheduler)
           setConnections(nextConnections)
-          setAuditEvents(nextEvents)
+          if (auditRequestIdRef.current === requestId) {
+            setAuditEvents(nextEvents)
+          }
         })
         .catch((reason) => {
           if (active) setError(formatIpcError(reason))
@@ -141,9 +172,30 @@ function App(): React.JSX.Element {
   function openImportView(channelId?: string): void {
     setError('')
     setNotice('')
+    if (activePage === 'audit') {
+      auditFilterRef.current = {}
+      auditRequestIdRef.current++
+    }
     setImportInitialChannelId(channelId)
     setImportSessionKey((current) => current + 1)
     setActivePage('import')
+  }
+
+  function navigate(page: AppRoute): void {
+    setError('')
+    setNotice('')
+    if (page === 'import') {
+      openImportView(undefined)
+      return
+    }
+    if (page === 'audit') {
+      setAuditSessionKey((current) => current + 1)
+      loadAuditEvents({})
+    } else if (activePage === 'audit') {
+      auditFilterRef.current = {}
+      auditRequestIdRef.current++
+    }
+    setActivePage(page)
   }
 
   const issueCount =
@@ -154,15 +206,7 @@ function App(): React.JSX.Element {
     <ConfigProvider theme={handleTtTheme}>
       <AppShell
         activePage={activePage}
-        onNavigate={(page) => {
-          setError('')
-          setNotice('')
-          if (page === 'import') {
-            openImportView(undefined)
-            return
-          }
-          setActivePage(page)
-        }}
+        onNavigate={navigate}
         scheduler={scheduler}
         issueCount={issueCount}
         busy={busy}
@@ -173,11 +217,9 @@ function App(): React.JSX.Element {
         }
         onQuickImport={() => openImportView(undefined)}
         onOpenIssues={() => {
-          setError('')
-          setNotice('')
           setQueueChannelId(null)
           setQueueStatusTab('issues')
-          setActivePage('queue')
+          navigate('queue')
         }}
       >
         <div className="app-global-alerts">
@@ -204,7 +246,7 @@ function App(): React.JSX.Element {
             onOpenChannelQueue={(channelId) => {
               setQueueChannelId(channelId)
               setQueueStatusTab('waiting')
-              setActivePage('queue')
+              navigate('queue')
             }}
             onImportForChannel={(channelId) => openImportView(channelId)}
             onReconnectConnection={(connectionId) =>
@@ -214,7 +256,7 @@ function App(): React.JSX.Element {
                 setNotice(`Đã kết nối lại tài khoản ${result.connection.name}.`)
               })
             }
-            onOpenSettings={() => setActivePage('settings')}
+            onOpenSettings={() => navigate('settings')}
           />
         )}
 
@@ -287,25 +329,18 @@ function App(): React.JSX.Element {
               await refreshState(true)
               return count
             }}
-            onOpenSettings={() => setActivePage('settings')}
+            onOpenSettings={() => navigate('settings')}
           />
         )}
 
         {activePage === 'audit' && (
           <AuditLogPage
+            key={auditSessionKey}
             connections={connections}
             channels={channels}
             events={auditEvents}
             loading={auditLoading}
-            onFilterChange={(nextFilter) => {
-              auditFilterRef.current = nextFilter
-              setAuditLoading(true)
-              void window.api
-                .auditEvents(nextFilter)
-                .then((events) => setAuditEvents(events))
-                .catch((reason) => setError(formatIpcError(reason)))
-                .finally(() => setAuditLoading(false))
-            }}
+            onFilterChange={loadAuditEvents}
           />
         )}
 

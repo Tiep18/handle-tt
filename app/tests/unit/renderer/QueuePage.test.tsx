@@ -437,4 +437,82 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
       expect(props.onCancelScheduled).toHaveBeenCalledWith(101)
     })
   })
+
+  it('resets unsaved edits and stale feedback when QueueItemDrawer is closed and reopened for the same item', async () => {
+    renderQueuePage()
+
+    fireEvent.click(screen.getByText('alpha-1.mp4'))
+    let dialog = await screen.findByRole('dialog')
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Caption' }), {
+      target: { value: '   ' }
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu nội dung' }))
+    expect(
+      await within(dialog).findByText('Caption cần có nội dung và tối đa 2.200 ký tự.')
+    ).toBeInTheDocument()
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Caption' }), {
+      target: { value: 'Caption nháp chưa lưu' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Bình luận' }), {
+      target: { value: 'Comment nháp chưa lưu' }
+    })
+    fireEvent.change(within(dialog).getByLabelText(/Dời giờ đăng/i), {
+      target: { value: '2026-12-20T18:45' }
+    })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByText('alpha-1.mp4'))
+    dialog = await screen.findByRole('dialog')
+
+    expect(within(dialog).getByRole('textbox', { name: 'Caption' })).toHaveValue('Caption gốc 101')
+    expect(within(dialog).getByRole('textbox', { name: 'Bình luận' })).toHaveValue(
+      'Comment gốc 101'
+    )
+    expect(within(dialog).getByLabelText(/Dời giờ đăng/i)).toHaveValue('2026-12-16T09:00')
+    expect(
+      within(dialog).queryByText('Caption cần có nội dung và tối đa 2.200 ký tự.')
+    ).not.toBeInTheDocument()
+  })
+
+  it('shows Meta verification guidance without Instagram recovery or requeue buttons when a review item already has remotePostId', async () => {
+    const queue = [
+      ...makeQueue(),
+      {
+        id: 107,
+        channelId: 'instagram:ig1',
+        videoPath: 'C:/videos/ig-already-created.mp4',
+        caption: 'IG Review Has Remote ID',
+        comment: '',
+        scheduledAt: '2026-12-15T07:00:00.000Z',
+        locked: false,
+        state: 'review' as const,
+        remotePostId: 'ig-media-777',
+        remoteCommentId: null,
+        error: 'Timeout sau khi tạo tại https://rupload.facebook.com/ig-api-upload/v26.0/99887766',
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      }
+    ]
+    renderQueuePage({ queue })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Cần xử lý/i }))
+    fireEvent.click(await screen.findByText('ig-already-created.mp4'))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Bài đã có ID trên Meta')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(/Reel đã được tạo trên Meta \(ig-media-777\)/i)
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).queryByRole('button', { name: 'Kiểm tra phiên Instagram' })
+    ).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Xếp lại lịch' })).not.toBeInTheDocument()
+  })
 })
