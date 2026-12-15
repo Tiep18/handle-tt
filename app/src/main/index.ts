@@ -13,6 +13,7 @@ import { metaPublisher } from './scheduler/metaPublisher'
 import { createWorkspaceTray } from './tray'
 import { createDesktopNotifier } from './desktopNotifications'
 import { shouldOpenWorkspace } from './desktopOperations'
+import { migrateLegacyUserData } from './legacyUserData'
 
 const isMetaSpike = process.argv.includes('--meta-spike')
 const primaryInstance = isMetaSpike || app.requestSingleInstanceLock()
@@ -69,7 +70,7 @@ function showWorkspace(): void {
 app.whenReady().then(async () => {
   if (!primaryInstance) return
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron.app')
+  electronApp.setAppUserModelId('com.handlett.app')
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.
@@ -91,10 +92,17 @@ app.whenReady().then(async () => {
     return
   }
 
-  const userConfig = join(app.getPath('userData'), '.env')
+  const userDataDir = app.getPath('userData')
+  try {
+    migrateLegacyUserData(userDataDir, join(app.getPath('appData'), 'app'))
+  } catch {
+    console.error('Legacy user data migration failed')
+  }
+
+  const userConfig = join(userDataDir, '.env')
   if (existsSync(userConfig)) process.loadEnvFile(userConfig)
   else if (!app.isPackaged && existsSync('.env')) process.loadEnvFile('.env')
-  const queue = new ImportQueue(join(app.getPath('userData'), 'import-queue.sqlite'))
+  const queue = new ImportQueue(join(userDataDir, 'import-queue.sqlite'))
   let stopped = false
   let stopping = false
   const openWorkspace = (): void => {

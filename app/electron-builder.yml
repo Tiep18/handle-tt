@@ -1,5 +1,5 @@
-appId: com.electron.app
-productName: app
+appId: com.handlett.app
+productName: Handle TT
 directories:
   buildResources: build
 files:
@@ -17,10 +17,10 @@ files:
 asarUnpack:
   - resources/**
 win:
-  executableName: app
+  executableName: handle-tt
 nsis:
   perMachine: false
-  artifactName: ${name}-${version}-setup.${ext}
+  artifactName: handle-tt-${version}-setup.${ext}
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
@@ -44,6 +44,3 @@ linux:
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
-publish:
-  provider: generic
-  url: https://example.com/auto-updates
