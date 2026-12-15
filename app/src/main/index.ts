@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, powerMonitor } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMainWindowOptions } from './window/createMainWindow'
@@ -103,6 +103,7 @@ app.whenReady().then(async () => {
   if (existsSync(userConfig)) process.loadEnvFile(userConfig)
   else if (!app.isPackaged && existsSync('.env')) process.loadEnvFile('.env')
   const queue = new ImportQueue(join(userDataDir, 'import-queue.sqlite'))
+  queue.appSettings(process.env)
   let stopped = false
   let stopping = false
   const openWorkspace = (): void => {
@@ -116,8 +117,17 @@ app.whenReady().then(async () => {
   const tray = createWorkspaceTray(queue, openWorkspace, notifyPaused)
   shouldHideOnClose = () =>
     shouldHideWorkspace(Boolean(tray) && !stopping && queue.keepInTray(), stopping)
-  registerImport(queue, () => workspaceWindow, Boolean(tray), notifyPaused)
   const scheduler = new Scheduler(queue, (id) => metaPublisher(queue, id), notify)
+  registerImport(
+    queue,
+    () => workspaceWindow,
+    Boolean(tray),
+    notifyPaused,
+    () => scheduler.onResume()
+  )
+  powerMonitor.on('resume', () => {
+    if (!stopping) scheduler.onResume()
+  })
   scheduler.start()
   app.on('before-quit', (event) => {
     if (stopped) return

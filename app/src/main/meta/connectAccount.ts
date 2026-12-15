@@ -175,5 +175,17 @@ export async function connectMetaAccount(
     detail: detailParts.join(' · ')
   })
 
+  if (options.connectionId) {
+    const rescheduled = queue.rescheduleMissedForConnection(result.connection.id, new Date())
+    if (rescheduled > 0) {
+      queue.recordAudit({
+        level: 'info',
+        category: 'schedule',
+        connectionId: result.connection.id,
+        summary: `Đã chuyển ${rescheduled} bài lỡ giờ sang lịch mới sau khi kết nối lại.`
+      })
+    }
+  }
+
   return result
 }

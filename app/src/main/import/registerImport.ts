@@ -61,7 +61,8 @@ export function registerImport(
   queue: ImportQueue,
   getWindow: () => BrowserWindow | null,
   trayAvailable: boolean,
-  notifyPaused: () => void
+  notifyPaused: () => void,
+  onResumeScheduler?: () => void
 ): void {
   let preview: ImportPreview | null = null
   let busy = false
@@ -162,6 +163,7 @@ export function registerImport(
     const wasEnabled = queue.schedulerEnabled()
     queue.setSchedulerEnabled(enabled)
     if (wasEnabled && !enabled) notifyPaused()
+    if (!wasEnabled && enabled) onResumeScheduler?.()
     return schedulerSettings()
   })
   register('retryComment', (_window, input) => {

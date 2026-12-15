@@ -1,5 +1,6 @@
 import type { ImportQueue } from '../import/importQueue'
-import type { QueueItem } from '../../shared/importTypes'
+import type { Channel, MetaConnectionSummary, QueueItem } from '../../shared/importTypes'
+import { classifyPublishError, retryDelayMs } from './errorClassifier'
 
 export interface Publisher {
   publish(item: QueueItem): Promise<string>
@@ -8,15 +9,29 @@ export interface Publisher {
 
 export type SchedulerEvent =
   | { kind: 'rescheduled'; count: number }
-  | { kind: 'reconnect'; channelId: string }
+  | { kind: 'reconnect'; channelId: string; connectionName?: string }
   | { kind: 'publication_failed' | 'comment_failed' | 'missing_video'; itemId: number }
   | { kind: 'paused' }
+
+const WAKE_GAP_MS = 120_000
+const MAX_AUTO_RETRIES = 3
+
+function isCommentStage(item: QueueItem): boolean {
+  return (
+    item.state === 'comment_pending' ||
+    (item.state === 'retry_wait' && item.retryStage === 'comment')
+  )
+}
 
 export class Scheduler {
   private active: Promise<void> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
   private stopping = false
+  private reschedulePending = true
+  private lastTickAtMs: number | null = null
+  private lastConnectionKey: string | null = null
   private readonly missingConnections = new Set<string>()
+  private readonly authAlertedConnections = new Set<string>()
 
   constructor(
     private readonly queue: ImportQueue,
@@ -24,9 +39,15 @@ export class Scheduler {
     private readonly notify: (event: SchedulerEvent) => void = () => {}
   ) {}
 
+  /** Marks missed-slot recovery pending after OS wake, reconnect, or manual re-enable. */
+  onResume(): void {
+    this.reschedulePending = true
+  }
+
   start(): void {
     if (this.timer) return
     this.queue.recoverInterrupted()
+    this.reschedulePending = true
     const run = (): void => {
       void this.tick().catch(() => console.error('Scheduler tick failed'))
     }
@@ -52,77 +73,331 @@ export class Scheduler {
   }
 
   private async run(now: Date): Promise<void> {
-    const count = this.queue.rescheduleMissed(now)
-    if (count) this.notify({ kind: 'rescheduled', count })
-    // One task per channel per tick. Slow uploads on one channel do not block another.
-    const jobs = new Map<string, QueueItem>()
-    for (const item of this.queue.due(now)) {
-      if (!jobs.has(item.channelId)) jobs.set(item.channelId, item)
+    if (this.lastTickAtMs !== null && now.getTime() - this.lastTickAtMs > WAKE_GAP_MS) {
+      this.reschedulePending = true
     }
-    const results = await Promise.allSettled([...jobs.values()].map((item) => this.publish(item)))
+    this.lastTickAtMs = now.getTime()
+
+    if (this.reschedulePending) {
+      this.reschedulePending = false
+      const count = this.queue.rescheduleMissed(now)
+      if (count > 0) {
+        this.notify({ kind: 'rescheduled', count })
+        this.queue.recordAudit(
+          {
+            level: 'info',
+            category: 'schedule',
+            summary: `Đã chuyển ${count} bài lỡ giờ sang lịch mới.`
+          },
+          now
+        )
+      }
+    }
+
+    const connections = new Map(
+      this.queue.listConnections().map((connection) => [connection.id, connection])
+    )
+    for (const connectionId of this.authAlertedConnections) {
+      if (connections.get(connectionId)?.status === 'active') {
+        this.authAlertedConnections.delete(connectionId)
+      }
+    }
+    const channels = new Map(this.queue.channels().map((channel) => [channel.id, channel]))
+
+    // One task per channel per tick. Slow uploads on one channel do not block another.
+    const perChannel = new Map<string, QueueItem>()
+    for (const item of this.queue.due(now)) {
+      if (!perChannel.has(item.channelId)) perChannel.set(item.channelId, item)
+    }
+
+    const commentJobs: QueueItem[] = []
+    const publishJobs: QueueItem[] = []
+    for (const item of perChannel.values()) {
+      if (isCommentStage(item)) commentJobs.push(item)
+      else publishJobs.push(item)
+    }
+
+    const { maxConcurrentUploads } = this.queue.appSettings({})
+    const selectedPublishJobs = this.selectPublishJobs(publishJobs, maxConcurrentUploads, channels)
+    const jobs = [...commentJobs, ...selectedPublishJobs]
+
+    const results = await Promise.allSettled(
+      jobs.map((item) => this.processJob(item, now, channels, connections))
+    )
     if (results.some((result) => result.status === 'rejected')) {
       throw new Error('One or more queue jobs could not update local state')
     }
   }
 
-  private async publish(item: QueueItem): Promise<void> {
+  private selectPublishJobs(
+    items: QueueItem[],
+    limit: number,
+    channels: Map<string, Channel>
+  ): QueueItem[] {
+    if (items.length === 0) return []
+    const buckets = new Map<string, QueueItem[]>()
+    for (const item of items) {
+      const key = channels.get(item.channelId)?.connectionId ?? ''
+      const bucket = buckets.get(key)
+      if (bucket) bucket.push(item)
+      else buckets.set(key, [item])
+    }
+    const keys = [...buckets.keys()].sort((a, b) => {
+      const firstA = buckets.get(a)![0]
+      const firstB = buckets.get(b)![0]
+      return firstA.scheduledAt.localeCompare(firstB.scheduledAt) || a.localeCompare(b)
+    })
+    if (this.lastConnectionKey !== null && keys.length > 1) {
+      const prevIndex = keys.indexOf(this.lastConnectionKey)
+      if (prevIndex !== -1) {
+        keys.push(...keys.splice(0, prevIndex + 1))
+      }
+    }
+    const selected: QueueItem[] = []
+    while (selected.length < limit) {
+      let progressed = false
+      for (const key of keys) {
+        if (selected.length >= limit) break
+        const nextItem = buckets.get(key)?.shift()
+        if (nextItem) {
+          selected.push(nextItem)
+          this.lastConnectionKey = key
+          progressed = true
+        }
+      }
+      if (!progressed) break
+    }
+    return selected
+  }
+
+  private async processJob(
+    item: QueueItem,
+    now: Date,
+    channels: Map<string, Channel>,
+    connections: Map<string, MetaConnectionSummary>
+  ): Promise<void> {
+    const channel = channels.get(item.channelId)
+    const connectionId = channel?.connectionId ?? null
+    const connectionName = connectionId ? connections.get(connectionId)?.name : undefined
     const publisher = this.publisher(item.channelId)
     if (!this.queue.schedulerEnabled() || this.stopping) return
     if (!publisher) {
       if (!this.missingConnections.has(item.channelId)) {
         this.missingConnections.add(item.channelId)
-        this.notify({ kind: 'reconnect', channelId: item.channelId })
+        this.notify({
+          kind: 'reconnect',
+          channelId: item.channelId,
+          ...(connectionName ? { connectionName } : {})
+        })
       }
       return
     }
     this.missingConnections.delete(item.channelId)
+
     let postId = item.remotePostId
-    if (item.state === 'scheduled') {
-      if (!this.queue.claim(item.id, 'scheduled')) return
+    let retryCount = item.retryCount
+    if (!isCommentStage(item)) {
+      const claimState = item.state === 'retry_wait' ? 'retry_wait' : 'scheduled'
+      if (!this.queue.claim(item.id, claimState)) return
       try {
         postId = await publisher.publish(item)
         if (!postId) throw new Error('Meta không trả về ID Reel.')
       } catch (error) {
-        const detail = message(error)
-        this.queue.fail(item.id, 'publishing', detail)
-        this.reportFailure(item, detail, 'publication_failed')
+        this.handleFailure(
+          item,
+          'publishing',
+          'publish',
+          retryCount,
+          error,
+          now,
+          channel,
+          connectionName
+        )
         return
       }
       this.queue.recordReel(item.id, postId, Boolean(item.comment))
+      retryCount = 0
+      this.queue.recordAudit(
+        {
+          level: 'info',
+          category: 'publish',
+          connectionId,
+          channelId: item.channelId,
+          queueItemId: item.id,
+          summary: `Đã đăng Reel lên ${channel?.name ?? item.channelId}`,
+          detail: `Post ID: ${postId}`
+        },
+        now
+      )
     }
+
     if (!postId || !item.comment || this.stopping || !this.queue.schedulerEnabled()) return
-    if (!this.queue.claim(item.id, 'comment_pending')) return
+    const commentClaimState =
+      item.state === 'retry_wait' && item.retryStage === 'comment'
+        ? 'retry_wait'
+        : 'comment_pending'
+    if (!this.queue.claim(item.id, commentClaimState)) return
     let commentId: string
     try {
       commentId = await publisher.comment(postId, item.comment)
       if (!commentId) throw new Error('Meta không trả về ID bình luận.')
     } catch (error) {
-      const detail = message(error)
-      this.queue.fail(item.id, 'commenting', detail)
-      this.reportFailure(item, detail, 'comment_failed')
+      this.handleFailure(
+        item,
+        'commenting',
+        'comment',
+        retryCount,
+        error,
+        now,
+        channel,
+        connectionName
+      )
       return
     }
     this.queue.finishComment(item.id, commentId)
+    this.queue.recordAudit(
+      {
+        level: 'info',
+        category: 'comment',
+        connectionId,
+        channelId: item.channelId,
+        queueItemId: item.id,
+        summary: `Đã đăng bình luận lên ${channel?.name ?? item.channelId}`,
+        detail: `Comment ID: ${commentId}`
+      },
+      now
+    )
   }
 
-  private reportFailure(
+  private handleFailure(
     item: QueueItem,
-    detail: string,
-    kind: 'publication_failed' | 'comment_failed'
+    fromState: 'publishing' | 'commenting',
+    stage: 'publish' | 'comment',
+    retryCount: number,
+    error: unknown,
+    now: Date,
+    channel: Channel | undefined,
+    connectionName: string | undefined
   ): void {
-    if (/\(#190\)|\bOAuth.*token.*expired\b/i.test(detail)) {
-      this.notify({ kind: 'reconnect', channelId: item.channelId })
-    } else {
-      this.notify({
-        kind: detail.startsWith('Không tìm thấy file video') ? 'missing_video' : kind,
-        itemId: item.id
-      })
-    }
-  }
-}
+    const classified = classifyPublishError(error, stage)
+    const connectionId = channel?.connectionId ?? null
+    const channelLabel = channel?.name ?? item.channelId
 
-function message(error: unknown): string {
-  return error instanceof Error
-    ? error.message.slice(0, 600)
-    : 'Meta không thể hoàn thành thao tác.'
+    if (classified.kind === 'auth_expired') {
+      this.queue.releaseAuthBlocked(item.id, fromState, stage, classified.publicMessage)
+      if (connectionId) {
+        const alreadyAlerted = this.authAlertedConnections.has(connectionId)
+        this.authAlertedConnections.add(connectionId)
+        this.queue.setConnectionStatus(
+          connectionId,
+          'reconnect_required',
+          classified.publicMessage,
+          now
+        )
+        if (!alreadyAlerted) {
+          this.notify({
+            kind: 'reconnect',
+            channelId: item.channelId,
+            ...(connectionName ? { connectionName } : {})
+          })
+        }
+      } else if (!this.missingConnections.has(item.channelId)) {
+        this.missingConnections.add(item.channelId)
+        this.notify({ kind: 'reconnect', channelId: item.channelId })
+      }
+      this.queue.recordAudit(
+        {
+          level: 'error',
+          category: 'auth',
+          connectionId,
+          channelId: item.channelId,
+          queueItemId: item.id,
+          summary: `Phiên Meta hết hạn trên ${channelLabel}`,
+          detail: classified.publicMessage
+        },
+        now
+      )
+      return
+    }
+
+    if (classified.kind === 'missing_media') {
+      this.queue.fail(item.id, fromState, classified.publicMessage)
+      this.notify({ kind: 'missing_video', itemId: item.id })
+      this.queue.recordAudit(
+        {
+          level: 'error',
+          category: 'publish',
+          connectionId,
+          channelId: item.channelId,
+          queueItemId: item.id,
+          summary: `Không tìm thấy file video cho bài #${item.id} (${channelLabel})`,
+          detail: classified.publicMessage
+        },
+        now
+      )
+      return
+    }
+
+    if (classified.kind === 'ambiguous_publish') {
+      this.queue.fail(item.id, fromState, classified.publicMessage)
+      this.notify({ kind: 'publication_failed', itemId: item.id })
+      this.queue.recordAudit(
+        {
+          level: 'warning',
+          category: 'publish',
+          connectionId,
+          channelId: item.channelId,
+          queueItemId: item.id,
+          summary: `Không rõ kết quả đăng Reel #${item.id} (${channelLabel}) — cần kiểm tra trên Meta`,
+          detail: classified.publicMessage
+        },
+        now
+      )
+      return
+    }
+
+    if (classified.kind === 'transient' && retryCount < MAX_AUTO_RETRIES) {
+      const nextAttempt = retryCount + 1
+      const delayMs = retryDelayMs(nextAttempt, classified.retryAfterSec)
+      const nextRetryAt = new Date(now.getTime() + delayMs).toISOString()
+      this.queue.scheduleRetry(item.id, fromState, stage, nextRetryAt, classified.publicMessage)
+      this.queue.recordAudit(
+        {
+          level: 'warning',
+          category: stage === 'publish' ? 'publish' : 'comment',
+          connectionId,
+          channelId: item.channelId,
+          queueItemId: item.id,
+          summary:
+            stage === 'publish'
+              ? `Tạm hoãn đăng lại Reel #${item.id} lần ${nextAttempt}/${MAX_AUTO_RETRIES} (${channelLabel})`
+              : `Tạm hoãn gửi lại bình luận #${item.id} lần ${nextAttempt}/${MAX_AUTO_RETRIES} (${channelLabel})`,
+          detail: classified.publicMessage
+        },
+        now
+      )
+      return
+    }
+
+    this.queue.fail(item.id, fromState, classified.publicMessage)
+    this.notify({
+      kind: stage === 'publish' ? 'publication_failed' : 'comment_failed',
+      itemId: item.id
+    })
+    this.queue.recordAudit(
+      {
+        level: 'error',
+        category: stage === 'publish' ? 'publish' : 'comment',
+        connectionId,
+        channelId: item.channelId,
+        queueItemId: item.id,
+        summary:
+          stage === 'publish'
+            ? `Đăng Reel #${item.id} thất bại (${channelLabel})`
+            : `Gửi bình luận #${item.id} thất bại (${channelLabel})`,
+        detail: classified.publicMessage
+      },
+      now
+    )
+  }
 }

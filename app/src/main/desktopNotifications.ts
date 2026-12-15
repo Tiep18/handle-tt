@@ -11,7 +11,10 @@ export function createDesktopNotifier(
     const body = {
       rescheduled: () =>
         event.kind === 'rescheduled' ? `Đã chuyển ${event.count} bài lỡ giờ sang lịch mới.` : '',
-      reconnect: () => 'Một kênh cần cập nhật kết nối Meta. Mở app để kiểm tra.',
+      reconnect: () =>
+        event.kind === 'reconnect' && event.connectionName
+          ? `Tài khoản "${event.connectionName}" cần kết nối lại Meta. Mở app để kiểm tra.`
+          : 'Một kênh cần cập nhật kết nối Meta. Mở app để kiểm tra.',
       publication_failed: () => 'Một Reel cần kiểm tra. Mở hàng đợi để xem chi tiết.',
       comment_failed: () => 'Bình luận chưa gửi được. Mở hàng đợi để thử lại.',
       missing_video: () => 'Video của một bài không còn ở đường dẫn đã lưu.',

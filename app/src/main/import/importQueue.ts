@@ -802,7 +802,7 @@ export class ImportQueue {
         String(previous.weekdays) !== String(settings.weekdays) ||
         String(previous.times) !== String(settings.times)
       if (changed) this.reflowChannel(id, now, settings)
-      else if (previous.paused && !settings.paused) this.moveMissed(now, id)
+      else if (previous.paused && !settings.paused) this.moveMissed(now, new Set([id]))
       return settings
     })
   }
@@ -913,21 +913,97 @@ export class ImportQueue {
   }
 
   recoverInterrupted(): void {
-    this.db.exec(`
-      UPDATE import_queue SET state = 'review', error = 'Kiểm tra Reel trên Meta trước khi đăng lại.'
+    this.transaction(() => {
+      const interrupted = this.db
+        .prepare(
+          `SELECT q.id, q.channelId, q.state, q.videoPath, c.connectionId
+           FROM import_queue q
+           LEFT JOIN import_channels c ON c.id = q.channelId
+           WHERE q.state IN ('publishing', 'commenting')
+           ORDER BY q.id`
+        )
+        .all() as Array<{
+        id: number
+        channelId: string
+        state: 'publishing' | 'commenting'
+        videoPath: string
+        connectionId: string | null
+      }>
+      if (interrupted.length === 0) return
+      this.db.exec(`
+        UPDATE import_queue
+        SET state = 'review',
+            error = 'Kiểm tra Reel trên Meta trước khi đăng lại.',
+            retryCount = 0,
+            nextRetryAt = NULL,
+            retryStage = NULL
         WHERE state = 'publishing';
-      UPDATE import_queue SET state = 'comment_review', error = 'Kiểm tra trên Meta xem bình luận đã xuất hiện chưa.'
+        UPDATE import_queue
+        SET state = 'comment_review',
+            error = 'Kiểm tra trên Meta xem bình luận đã xuất hiện chưa.',
+            retryCount = 0,
+            nextRetryAt = NULL,
+            retryStage = NULL
         WHERE state = 'commenting';
-    `)
+      `)
+      const now = new Date()
+      for (const row of interrupted) {
+        this.recordAudit(
+          {
+            level: 'warning',
+            category: 'system',
+            connectionId: row.connectionId ?? null,
+            channelId: row.channelId,
+            queueItemId: Number(row.id),
+            summary:
+              row.state === 'publishing'
+                ? `Khôi phục bài #${row.id} đang đăng bị gián đoạn sang cần kiểm tra`
+                : `Khôi phục bình luận #${row.id} bị gián đoạn sang cần kiểm tra`,
+            detail: row.videoPath
+          },
+          now
+        )
+      }
+    })
   }
 
   rescheduleMissed(now: Date): number {
-    return this.transaction(() => this.moveMissed(now))
+    return this.transaction(() => {
+      const activeConnections = new Set(
+        this.listConnections()
+          .filter((connection) => connection.status === 'active')
+          .map((connection) => connection.id)
+      )
+      const eligibleChannels = new Set(
+        this.channels()
+          .filter(
+            (channel) =>
+              channel.enabled &&
+              (channel.connectionId === null || activeConnections.has(channel.connectionId))
+          )
+          .map((channel) => channel.id)
+      )
+      return this.moveMissed(now, eligibleChannels)
+    })
   }
 
-  private moveMissed(now: Date, channelId?: string): number {
+  /** Reschedules past-due scheduled items for enabled, unpaused channels of a reconnected account. */
+  rescheduleMissedForConnection(connectionId: string, now = new Date()): number {
+    return this.transaction(() => {
+      const channelIds = new Set(
+        this.channels()
+          .filter((channel) => channel.connectionId === connectionId && channel.enabled)
+          .map((channel) => channel.id)
+      )
+      if (channelIds.size === 0) return 0
+      return this.moveMissed(now, channelIds)
+    })
+  }
+
+  private moveMissed(now: Date, channelIds?: Set<string>): number {
+    if (channelIds && channelIds.size === 0) return 0
     const rows = this.list().filter(
-      (item) => item.state !== 'cancelled' && (!channelId || item.channelId === channelId)
+      (item) => item.state !== 'cancelled' && (!channelIds || channelIds.has(item.channelId))
     )
     const cutoff = new Date(now.getTime() - missedGraceMs).toISOString()
     const slots = new Map<string, Set<string>>()
@@ -955,27 +1031,93 @@ export class ImportQueue {
   }
 
   due(now: Date): QueueItem[] {
+    const nowIso = now.toISOString()
     return decodeRows(
       this.db
         .prepare(
           `SELECT ${queueColumns} FROM import_queue
-      WHERE ((state = 'scheduled' AND scheduledAt <= ?) OR state = 'comment_pending')
+      WHERE (
+        (state = 'scheduled' AND scheduledAt <= ?)
+        OR state = 'comment_pending'
+        OR (state = 'retry_wait' AND nextRetryAt IS NOT NULL AND nextRetryAt <= ?)
+      )
         AND ${eligibleChannelSql}
       ORDER BY scheduledAt, id`
         )
-        .all(now.toISOString())
+        .all(nowIso, nowIso)
     )
   }
 
-  claim(id: number, state: 'scheduled' | 'comment_pending'): boolean {
+  claim(id: number, expectedState: 'scheduled' | 'comment_pending' | 'retry_wait'): boolean {
+    if (expectedState === 'retry_wait') {
+      return (
+        this.db
+          .prepare(
+            `UPDATE import_queue
+             SET state = CASE retryStage WHEN 'comment' THEN 'commenting' ELSE 'publishing' END,
+                 error = NULL,
+                 nextRetryAt = NULL
+             WHERE id = ? AND state = 'retry_wait'
+               AND retryStage IN ('publish', 'comment')
+               AND ${eligibleChannelSql}`
+          )
+          .run(id).changes === 1
+      )
+    }
     return (
       this.db
         .prepare(
-          `UPDATE import_queue SET state = ?, error = NULL
+          `UPDATE import_queue SET state = ?, error = NULL, nextRetryAt = NULL
       WHERE id = ? AND state = ?
         AND ${eligibleChannelSql}`
         )
-        .run(state === 'scheduled' ? 'publishing' : 'commenting', id, state).changes === 1
+        .run(expectedState === 'scheduled' ? 'publishing' : 'commenting', id, expectedState)
+        .changes === 1
+    )
+  }
+
+  /** Transitions an active job into retry_wait with an incremented counter and nextRetryAt timestamp. */
+  scheduleRetry(
+    id: number,
+    fromState: 'publishing' | 'commenting',
+    stage: 'publish' | 'comment',
+    nextRetryAt: string,
+    error: string
+  ): boolean {
+    return (
+      this.db
+        .prepare(
+          `UPDATE import_queue
+           SET state = 'retry_wait',
+               retryCount = retryCount + 1,
+               nextRetryAt = ?,
+               retryStage = ?,
+               error = ?
+           WHERE id = ? AND state = ?`
+        )
+        .run(nextRetryAt, stage, redactSecrets(error), id, fromState).changes === 1
+    )
+  }
+
+  /** Returns an auth-blocked job to its waiting state without marking it failed or pausing its channel. */
+  releaseAuthBlocked(
+    id: number,
+    fromState: 'publishing' | 'commenting',
+    stage: 'publish' | 'comment',
+    error: string
+  ): boolean {
+    const toState: QueueState = stage === 'publish' ? 'scheduled' : 'comment_pending'
+    return (
+      this.db
+        .prepare(
+          `UPDATE import_queue
+           SET state = ?,
+               error = ?,
+               nextRetryAt = NULL,
+               retryStage = NULL
+           WHERE id = ? AND state = ?`
+        )
+        .run(toState, redactSecrets(error), id, fromState).changes === 1
     )
   }
 
@@ -1020,14 +1162,21 @@ export class ImportQueue {
     postId: string | null = null,
     commentId: string | null = null
   ): boolean {
+    const sanitizedError = error === null ? null : redactSecrets(error)
     return (
       this.db
         .prepare(
-          `UPDATE import_queue SET state = ?, error = ?,
-      remotePostId = COALESCE(?, remotePostId), remoteCommentId = COALESCE(?, remoteCommentId)
-      WHERE id = ? AND state = ?`
+          `UPDATE import_queue
+           SET state = ?,
+               error = ?,
+               remotePostId = COALESCE(?, remotePostId),
+               remoteCommentId = COALESCE(?, remoteCommentId),
+               retryCount = 0,
+               nextRetryAt = NULL,
+               retryStage = NULL
+           WHERE id = ? AND state = ?`
         )
-        .run(to, error, postId, commentId, id, from).changes === 1
+        .run(to, sanitizedError, postId, commentId, id, from).changes === 1
     )
   }
 
