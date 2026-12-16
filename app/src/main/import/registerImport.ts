@@ -5,6 +5,7 @@ import { dirname } from 'node:path'
 import { app, dialog, ipcMain, safeStorage, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { validateContentForPlatforms } from '../../shared/contentFormat'
+import { findSamePlatformMultiChannelRows } from '../../shared/importWarnings'
 import { connectMetaAccount } from '../meta/connectAccount'
 import { connectYoutubeAccount } from '../youtube/connectYoutubeAccount'
 import type { ImportPreview, SchedulerSettings } from '../../shared/importTypes'
@@ -161,7 +162,10 @@ export function registerImport(
       })
       .refine(
         (data) =>
-          data.title !== undefined || data.description !== undefined || data.caption !== undefined,
+          data.title !== undefined ||
+          data.description !== undefined ||
+          data.tags !== undefined ||
+          data.caption !== undefined,
         { message: 'Thiếu nội dung cập nhật.' }
       )
       .parse(input)
@@ -371,12 +375,20 @@ export function registerImport(
         entries.push({
           videoPath: row.videoPath,
           title: row.title,
-          description: row.description,
+          description: row.description ?? row.caption,
           tags: row.tags,
           caption: row.caption,
           comment: row.comment,
           channelIds
         })
+      }
+      const samePlatformRows = findSamePlatformMultiChannelRows(
+        rows,
+        (rowNumber) => assignments.get(rowNumber) ?? [],
+        channelById
+      )
+      if (samePlatformRows.length > 0 && !request.acceptWarnings) {
+        throw new Error('Cần xác nhận đăng cùng nội dung lên nhiều kênh cùng nền tảng.')
       }
       const count = queue.add(request.id, entries)
       const selectedChannelIds = new Set<string>()

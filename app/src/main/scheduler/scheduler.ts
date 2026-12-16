@@ -28,12 +28,12 @@ function elapsedFailureNow(now: Date, jobWallStart: number): Date {
   return new Date(now.getTime() + (rawElapsedMs >= 1_000 ? rawElapsedMs : 0))
 }
 
-function platformLabel(channel: Channel | undefined): 'YouTube' | 'Meta' {
-  return channel?.platform === 'youtube' ? 'YouTube' : 'Meta'
+function platformLabel(channel: Channel | undefined, channelId: string): 'YouTube' | 'Meta' {
+  return channel?.platform === 'youtube' || channelId.startsWith('youtube:') ? 'YouTube' : 'Meta'
 }
 
-function itemMediaLabel(channel: Channel | undefined): 'video' | 'Reel' {
-  return channel?.platform === 'youtube' ? 'video' : 'Reel'
+function itemMediaLabel(channel: Channel | undefined, channelId: string): 'video' | 'Reel' {
+  return channel?.platform === 'youtube' || channelId.startsWith('youtube:') ? 'video' : 'Reel'
 }
 
 export class Scheduler {
@@ -217,8 +217,8 @@ export class Scheduler {
     const connectionId = channel?.connectionId ?? null
     const connection = connectionId ? connections.get(connectionId) : undefined
     const connectionName = connection?.name
-    const providerName = platformLabel(channel)
-    const mediaLabel = itemMediaLabel(channel)
+    const providerName = platformLabel(channel, item.channelId)
+    const mediaLabel = itemMediaLabel(channel, item.channelId)
     const publisher = this.publisher(item.channelId)
     if (!this.queue.schedulerEnabled() || this.stopping) return
     if (!publisher) {
@@ -351,8 +351,8 @@ export class Scheduler {
     const classified = classifyPublishError(error, stage)
     const connectionId = channel?.connectionId ?? null
     const channelLabel = channel?.name ?? item.channelId
-    const providerName = platformLabel(channel)
-    const mediaLabel = itemMediaLabel(channel)
+    const providerName = platformLabel(channel, item.channelId)
+    const mediaLabel = itemMediaLabel(channel, item.channelId)
 
     if (classified.kind === 'auth_expired') {
       this.queue.releaseAuthBlocked(item.id, fromState, stage, classified.publicMessage)

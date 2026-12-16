@@ -557,7 +557,15 @@ describe('multi-account Meta auth orchestration and IPC', () => {
       'meta-tok-1': {
         id: 'user-1',
         name: 'Alice Meta',
-        pages: [{ id: 'page-1', name: 'Alice Page', accessToken: 'page-tok-1' }]
+        pages: [
+          {
+            id: 'page-1',
+            name: 'Alice Page',
+            accessToken: 'page-tok-1',
+            instagramAccountId: 'ig-1'
+          },
+          { id: 'page-2', name: 'Alice Second Page', accessToken: 'page-tok-2' }
+        ]
       }
     })
     globalThis.fetch = async (input, init) => {
@@ -806,6 +814,93 @@ describe('multi-account Meta auth orchestration and IPC', () => {
           comment: ''
         })
       ).rejects.toThrow(/2\.200/)
+
+      const fbTagOnlyEdited = (await invoke('updateScheduled', {
+        id: fbSaved.id,
+        tags: ['onlytag'],
+        comment: 'Tag-only comment'
+      })) as { tags: string[]; caption: string; comment: string }
+      expect(fbTagOnlyEdited).toMatchObject({
+        tags: ['onlytag'],
+        caption: '#onlytag',
+        comment: 'Tag-only comment'
+      })
+
+      // Multi-channel same-platform save check (>= 2 FB or >= 2 YT requires acceptWarnings: true)
+      const samePlatformWb = new ExcelJS.Workbook()
+      const samePlatformSheet = samePlatformWb.addWorksheet('Multi')
+      samePlatformSheet.addRows([
+        ['video_filename', 'title', 'description', 'tag', 'comment'],
+        [
+          'clip.mp4',
+          'Affiliate Short',
+          'Xem link https://shop.example/desc',
+          'deal',
+          'Mua ngay https://shop.example/cmt'
+        ]
+      ])
+      const samePlatformPath = join(folder, 'same-platform.xlsx')
+      await samePlatformWb.xlsx.writeFile(samePlatformPath)
+
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [samePlatformPath] })
+        .mockResolvedValueOnce({ canceled: false, filePaths: [folder] })
+      const multiPreview = (await invoke('preview')) as { id: string }
+
+      // >= 2 Facebook channels rejected when acceptWarnings: false
+      await expect(
+        invoke('save', {
+          id: multiPreview.id,
+          acceptWarnings: false,
+          rows: [{ rowNumber: 2, channelIds: ['facebook:page-1', 'facebook:page-2'] }]
+        })
+      ).rejects.toThrow('Cần xác nhận đăng cùng nội dung lên nhiều kênh cùng nền tảng.')
+
+      // >= 2 YouTube channels rejected when acceptWarnings: false
+      await expect(
+        invoke('save', {
+          id: multiPreview.id,
+          acceptWarnings: false,
+          rows: [{ rowNumber: 2, channelIds: ['youtube:UC_YT_1', 'youtube:UC_YT_CUSTOM'] }]
+        })
+      ).rejects.toThrow('Cần xác nhận đăng cùng nội dung lên nhiều kênh cùng nền tảng.')
+
+      // Affiliate URLs on 1 FB + 1 IG + 1 YT (no same-platform duplicate, no video/legacy warning) succeed with acceptWarnings: false
+      expect(
+        await invoke('save', {
+          id: multiPreview.id,
+          acceptWarnings: false,
+          rows: [
+            {
+              rowNumber: 2,
+              channelIds: ['facebook:page-1', 'instagram:ig-1', 'youtube:UC_YT_1']
+            }
+          ]
+        })
+      ).toBe(3)
+
+      // >= 2 same-platform channels succeed once acceptWarnings: true
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [samePlatformPath] })
+        .mockResolvedValueOnce({ canceled: false, filePaths: [folder] })
+      const multiPreviewAccepted = (await invoke('preview')) as { id: string }
+      expect(
+        await invoke('save', {
+          id: multiPreviewAccepted.id,
+          acceptWarnings: true,
+          rows: [
+            {
+              rowNumber: 2,
+              channelIds: [
+                'facebook:page-1',
+                'facebook:page-2',
+                'youtube:UC_YT_1',
+                'youtube:UC_YT_CUSTOM'
+              ]
+            }
+          ]
+        })
+      ).toBe(4)
 
       // Legacy 3-column workbook: Meta succeeds with acceptWarnings: false, YouTube requires acceptWarnings: true
       const legacyWb = new ExcelJS.Workbook()
