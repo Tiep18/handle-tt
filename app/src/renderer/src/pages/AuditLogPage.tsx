@@ -7,12 +7,12 @@ import type {
   AuditFilter,
   AuditLevel,
   Channel,
-  MetaConnectionSummary
+  PlatformConnectionSummary
 } from '../../../shared/importTypes'
 import { formatVietnamDateTime } from '../styles/theme'
 
 export interface AuditLogPageProps {
-  connections: MetaConnectionSummary[]
+  connections: PlatformConnectionSummary[]
   channels: Channel[]
   events: AuditEvent[]
   loading?: boolean
@@ -125,7 +125,7 @@ export function AuditLogPage({
         <div>
           <Typography.Title level={1}>Nhật ký vận hành</Typography.Title>
           <Typography.Text type="secondary">
-            Theo dõi sự kiện xác thực, nhập Excel, lên lịch, tự thử lại và đăng Reel trên máy.
+            Theo dõi sự kiện xác thực, nhập Excel, lên lịch, tự thử lại và đăng video trên máy.
           </Typography.Text>
         </div>
       </div>
@@ -133,13 +133,21 @@ export function AuditLogPage({
       <Card className="app-card">
         <div className="audit-filters">
           <div className="field-stack">
-            <span className="field-label">Tài khoản Meta</span>
+            <span className="field-label">Tài khoản</span>
             <Select
-              aria-label="Tài khoản Meta"
+              aria-label="Tài khoản"
               value={filter.connectionId ?? ''}
               options={[
                 { value: '', label: 'Tất cả tài khoản' },
-                ...connections.map((c) => ({ value: c.id, label: c.name }))
+                ...connections.map((c) => ({
+                  value: c.id,
+                  label:
+                    c.provider === 'youtube'
+                      ? `${c.name} (YouTube)`
+                      : c.provider === 'meta'
+                        ? `${c.name} (Meta)`
+                        : c.name
+                }))
               ]}
               onChange={(value) => {
                 const nextConnectionId = value || undefined

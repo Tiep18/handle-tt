@@ -8,7 +8,7 @@ import type {
   Channel,
   ChannelSchedule,
   ImportApi,
-  MetaConnectionSummary,
+  PlatformConnectionSummary,
   QueueItem,
   SchedulerSettings
 } from '../../../src/shared/importTypes'
@@ -32,7 +32,7 @@ function makeScheduler(overrides: Partial<SchedulerSettings> = {}): SchedulerSet
   }
 }
 
-function makeConnections(): MetaConnectionSummary[] {
+function makeConnections(): PlatformConnectionSummary[] {
   return [
     {
       id: 'meta:u1',
@@ -156,11 +156,15 @@ describe('PlatformBadge, AppShell, OverviewPage, AuditLogPage', () => {
       <ConfigProvider theme={handleTtTheme}>
         <PlatformBadge platform="facebook" />
         <PlatformBadge platform="instagram" label="IG Shop" />
+        <PlatformBadge platform="youtube" />
       </ConfigProvider>
     )
 
     expect(screen.getByText('Facebook')).toBeInTheDocument()
     expect(screen.getByText('IG Shop')).toBeInTheDocument()
+    const youtubeLabel = screen.getByText('YouTube')
+    expect(youtubeLabel).toBeInTheDocument()
+    expect(youtubeLabel.closest('.platform-badge')).toHaveClass('platform-badge--youtube')
   })
 
   it('renders AppShell top status bar, navigation rail, issue pill, and triggers callbacks', () => {
@@ -261,8 +265,98 @@ describe('PlatformBadge, AppShell, OverviewPage, AuditLogPage', () => {
       </ConfigProvider>
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Kết nối tài khoản Meta' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Kết nối tài khoản' }))
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders YouTube channel badge and reconnect alert in OverviewPage and YouTube filter in AuditLogPage', async () => {
+    const onReconnectConnection = vi.fn()
+    const onFilterChange = vi.fn()
+    const ytConnection: PlatformConnectionSummary = {
+      id: 'youtube:yt1',
+      provider: 'youtube',
+      externalAccountId: 'UC-yt1',
+      name: 'Kênh Google Shorts',
+      appId: 'yt-client-1',
+      configId: '',
+      graphVersion: 'youtube-v3',
+      status: 'reconnect_required',
+      lastError: null,
+      grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+      declinedScopes: [],
+      connectedAt: '2026-12-10T01:00:00.000Z',
+      updatedAt: '2026-12-10T01:00:00.000Z'
+    }
+    const ytChannel: Channel = {
+      id: 'youtube:UC-yt1',
+      name: 'Shorts Channel',
+      platform: 'youtube',
+      connectionId: 'youtube:yt1',
+      enabled: true,
+      linkedPageId: null,
+      lastImportDir: null,
+      youtubePrivacy: 'public',
+      youtubeMadeForKids: false
+    }
+
+    const { unmount } = render(
+      <ConfigProvider theme={handleTtTheme}>
+        <OverviewPage
+          connections={[ytConnection]}
+          channels={[ytChannel]}
+          queue={[]}
+          channelSchedules={{
+            'youtube:UC-yt1': { weekdays: [1, 2, 3, 4, 5], times: ['09:00'], paused: false }
+          }}
+          onOpenChannelQueue={vi.fn()}
+          onImportForChannel={vi.fn()}
+          onReconnectConnection={onReconnectConnection}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    expect(screen.getByText('YouTube')).toBeInTheDocument()
+    expect(screen.getByText('Shorts Channel')).toBeInTheDocument()
+    expect(screen.getByText('Phiên đăng nhập YouTube đã hết hạn.')).toBeInTheDocument()
+    expect(screen.getByText('Có 1 tài khoản cần kết nối lại')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Kết nối lại' }))
+    expect(onReconnectConnection).toHaveBeenCalledWith('youtube:yt1')
+
+    unmount()
+
+    render(
+      <ConfigProvider theme={handleTtTheme}>
+        <AuditLogPage
+          connections={[...makeConnections(), ytConnection]}
+          channels={[...makeChannels(), ytChannel]}
+          events={[
+            {
+              id: 21,
+              createdAt: '2026-12-15T02:00:00.000Z',
+              level: 'info',
+              category: 'auth',
+              connectionId: 'youtube:yt1',
+              channelId: 'youtube:UC-yt1',
+              queueItemId: null,
+              summary: 'Kết nối tài khoản YouTube thành công',
+              detail: null
+            }
+          ]}
+          onFilterChange={onFilterChange}
+        />
+      </ConfigProvider>
+    )
+
+    expect(screen.getByText('Shorts Channel · Kênh Google Shorts')).toBeInTheDocument()
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Tài khoản' }))
+    fireEvent.click(await screen.findByText('Kênh Google Shorts (YouTube)'))
+
+    await waitFor(() => {
+      expect(onFilterChange).toHaveBeenCalledWith({ connectionId: 'youtube:yt1' })
+    })
   })
 
   it('renders AuditLogPage localized rows and emits filter updates', async () => {
@@ -319,6 +413,7 @@ describe('App navigation state resets', () => {
       connections: vi.fn().mockResolvedValue(makeConnections()),
       connect: vi.fn().mockResolvedValue([]),
       connectAccount: vi.fn(),
+      connectYoutubeAccount: vi.fn(),
       reconnectConnection: vi.fn().mockResolvedValue({
         connection: makeConnections()[1],
         channels: makeChannels(),
@@ -459,6 +554,70 @@ describe('App navigation state resets', () => {
       expect(screen.getByText('Sự kiện thông tin chung')).toBeInTheDocument()
       expect(screen.getByText('Sự kiện lỗi đăng bài')).toBeInTheDocument()
       expect(screen.queryByText('Cảnh báo & Lỗi')).not.toBeInTheDocument()
+    })
+  })
+
+  it('wires App with YouTube channels on Overview and connectYoutubeAccount from Accounts & Settings', async () => {
+    const ytConnection: PlatformConnectionSummary = {
+      id: 'youtube:yt1',
+      provider: 'youtube',
+      externalAccountId: 'UC-yt1',
+      name: 'Kênh Google Shorts',
+      appId: 'yt-client-1',
+      configId: '',
+      graphVersion: 'youtube-v3',
+      status: 'active',
+      lastError: null,
+      grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+      declinedScopes: [],
+      connectedAt: '2026-12-10T01:00:00.000Z',
+      updatedAt: '2026-12-10T01:00:00.000Z'
+    }
+    const ytChannel: Channel = {
+      id: 'youtube:UC-yt1',
+      name: 'Shorts Channel',
+      platform: 'youtube',
+      connectionId: 'youtube:yt1',
+      enabled: true,
+      linkedPageId: null,
+      lastImportDir: null,
+      youtubePrivacy: 'public',
+      youtubeMadeForKids: false
+    }
+
+    const connectYoutubeMock = vi.fn().mockResolvedValue({
+      connection: ytConnection,
+      channels: [ytChannel],
+      reassignedChannelIds: []
+    })
+
+    installAppApiMock({
+      connections: vi.fn().mockResolvedValue([ytConnection]),
+      channels: vi.fn().mockResolvedValue([ytChannel]),
+      connectYoutubeAccount: connectYoutubeMock,
+      appSettings: vi.fn().mockResolvedValue({
+        defaultMetaAppId: '',
+        defaultMetaConfigId: '',
+        defaultMetaGraphVersion: 'v26.0',
+        maxConcurrentUploads: 2,
+        defaultYoutubeClientId: 'yt-client-1',
+        hasDefaultYoutubeClientSecret: true
+      })
+    })
+
+    render(<App />)
+    expect(await screen.findByText('Shorts Channel')).toBeInTheDocument()
+    expect(screen.getByText('YouTube')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Tài khoản & Cài đặt'))
+    expect(await screen.findByText('Đã lưu Client Secret được mã hóa')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Thêm tài khoản YouTube' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(dialog.querySelector('button.ant-btn-primary')!)
+
+    await waitFor(() => {
+      expect(connectYoutubeMock).toHaveBeenCalledWith(undefined)
     })
   })
 })

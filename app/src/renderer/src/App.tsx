@@ -2,13 +2,15 @@ import { Alert, ConfigProvider } from 'antd'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   AppSettings,
+  AppSettingsPatch,
   AuditEvent,
   AuditFilter,
   Channel,
   ChannelSchedule,
-  MetaConnectionSummary,
+  PlatformConnectionSummary,
   QueueItem,
-  SchedulerSettings
+  SchedulerSettings,
+  UpdateScheduledInput
 } from '../../shared/importTypes'
 import { AppShell } from './components/AppShell'
 import { AccountsSettingsPage } from './pages/AccountsSettingsPage'
@@ -23,7 +25,9 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultMetaAppId: '',
   defaultMetaConfigId: '',
   defaultMetaGraphVersion: 'v26.0',
-  maxConcurrentUploads: 2
+  maxConcurrentUploads: 2,
+  defaultYoutubeClientId: '',
+  hasDefaultYoutubeClientSecret: false
 }
 
 async function fetchChannelSchedules(
@@ -40,7 +44,7 @@ async function fetchChannelSchedules(
 
 function App(): React.JSX.Element {
   const [activePage, setActivePage] = useState<AppRoute>('overview')
-  const [connections, setConnections] = useState<MetaConnectionSummary[]>([])
+  const [connections, setConnections] = useState<PlatformConnectionSummary[]>([])
   const [channels, setChannels] = useState<Channel[]>([])
   const [queue, setQueue] = useState<QueueItem[]>([])
   const [scheduler, setScheduler] = useState<SchedulerSettings | null>(null)
@@ -283,8 +287,9 @@ function App(): React.JSX.Element {
               await window.api.applyScheduleBulk(input)
               await refreshState(true)
             }}
-            onUpdateScheduled={async (id, input) => {
-              await window.api.updateScheduled(id, input)
+            onUpdateScheduled={async (id: number, input: UpdateScheduledInput) => {
+              // Transitional cast until Task 8 widens ImportApi.updateScheduled in importTypes.ts
+              await window.api.updateScheduled(id, input as { caption: string; comment: string })
               await refreshState(false)
             }}
             onMoveScheduled={async (id, scheduledAt) => {
@@ -351,8 +356,9 @@ function App(): React.JSX.Element {
             appSettings={appSettings}
             scheduler={scheduler}
             busy={busy}
-            onSaveAppSettings={async (patch) => {
-              setAppSettings(await window.api.updateAppSettings(patch))
+            onSaveAppSettings={async (patch: AppSettingsPatch) => {
+              // Transitional cast until Task 8 widens ImportApi.updateAppSettings in importTypes.ts
+              setAppSettings(await window.api.updateAppSettings(patch as Partial<AppSettings>))
             }}
             onConnectAccount={async (config) => {
               const result = await window.api.connectAccount(config)
@@ -361,6 +367,20 @@ function App(): React.JSX.Element {
                 setNotice(
                   `Đã kết nối ${result.connection.name} và cập nhật ${result.reassignedChannelIds.length} kênh.`
                 )
+              }
+            }}
+            onConnectYoutubeAccount={async (config) => {
+              if (!window.api.connectYoutubeAccount) {
+                throw new Error('Tính năng kết nối YouTube chưa khả dụng.')
+              }
+              const result = await window.api.connectYoutubeAccount(config)
+              await refreshState(true)
+              if (result.reassignedChannelIds.length > 0) {
+                setNotice(
+                  `Đã kết nối ${result.connection.name} và cập nhật ${result.reassignedChannelIds.length} kênh.`
+                )
+              } else {
+                setNotice(`Đã kết nối tài khoản YouTube ${result.connection.name}.`)
               }
             }}
             onReconnectConnection={async (connectionId) => {

@@ -199,6 +199,12 @@ body {
   color: #773652;
 }
 
+.platform-badge--youtube {
+  background: #fef3f2;
+  border-color: #fecdca;
+  color: #b42318;
+}
+
 /* Overview Page */
 .kpi-grid {
   display: grid;
@@ -280,8 +286,40 @@ body {
   align-items: end;
 }
 
+.settings-form-grid--two {
+  grid-template-columns: repeat(2, minmax(220px, 1fr)) auto;
+}
+
+.settings-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-secret-status {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.youtube-connect-btn.ant-btn {
+  border-color: #fecdca;
+  background: #fef3f2;
+  color: #b42318;
+}
+
+.youtube-connect-btn.ant-btn:hover:not(:disabled) {
+  border-color: #fda29b;
+  background: #fee4e2;
+  color: #912018;
+}
+
 @media (max-width: 920px) {
-  .settings-form-grid {
+  .settings-form-grid,
+  .settings-form-grid--two {
     grid-template-columns: 1fr;
   }
 }

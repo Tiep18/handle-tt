@@ -17,26 +17,28 @@ import {
 import { useState } from 'react'
 import type {
   AppSettings,
+  AppSettingsPatch,
   Channel,
-  MetaConnectionStatus,
-  MetaConnectionSummary,
+  PlatformConnectionStatus,
+  PlatformConnectionSummary,
   SchedulerSettings
 } from '../../../shared/importTypes'
 import { PlatformBadge } from '../components/PlatformBadge'
 import { formatIpcError, GRAPH_VERSION_PATTERN } from '../styles/theme'
 
 export interface AccountsSettingsPageProps {
-  connections: MetaConnectionSummary[]
+  connections: PlatformConnectionSummary[]
   channels: Channel[]
   appSettings: AppSettings
   scheduler: SchedulerSettings | null
   busy?: boolean
-  onSaveAppSettings: (patch: Partial<AppSettings>) => Promise<void>
+  onSaveAppSettings: (patch: AppSettingsPatch) => Promise<void>
   onConnectAccount: (config?: {
     appId: string
     configId: string
     graphVersion: string
   }) => Promise<void>
+  onConnectYoutubeAccount?: (config?: { clientId: string; clientSecret: string }) => Promise<void>
   onReconnectConnection: (connectionId: string) => Promise<void>
   onDisconnectConnection: (connectionId: string) => Promise<void>
   onToggleChannelEnabled: (channelId: string, enabled: boolean) => Promise<void>
@@ -47,7 +49,7 @@ export interface AccountsSettingsPageProps {
   }
 }
 
-const CONNECTION_STATUS_META: Record<MetaConnectionStatus, { label: string; color: string }> = {
+const CONNECTION_STATUS_META: Record<PlatformConnectionStatus, { label: string; color: string }> = {
   active: { label: 'Đang hoạt động', color: 'success' },
   reconnect_required: { label: 'Cần kết nối lại', color: 'error' },
   disconnected: { label: 'Đã ngắt kết nối', color: 'default' }
@@ -61,6 +63,7 @@ export function AccountsSettingsPage({
   busy = false,
   onSaveAppSettings,
   onConnectAccount,
+  onConnectYoutubeAccount,
   onReconnectConnection,
   onDisconnectConnection,
   onToggleChannelEnabled,
@@ -77,6 +80,16 @@ export function AccountsSettingsPage({
   const defaultAppId = activeDraft?.appId ?? appSettings.defaultMetaAppId
   const defaultConfigId = activeDraft?.configId ?? appSettings.defaultMetaConfigId
   const defaultGraphVersion = activeDraft?.graphVersion ?? appSettings.defaultMetaGraphVersion
+
+  const propYoutubeKey = appSettings.defaultYoutubeClientId ?? ''
+  const [youtubeDraft, setYoutubeDraft] = useState<{
+    key: string
+    clientId: string
+  } | null>(null)
+  const activeYoutubeDraft = youtubeDraft?.key === propYoutubeKey ? youtubeDraft : null
+  const defaultYoutubeClientId =
+    activeYoutubeDraft?.clientId ?? appSettings.defaultYoutubeClientId ?? ''
+  const [defaultYoutubeClientSecret, setDefaultYoutubeClientSecret] = useState('')
 
   function updateMetaDraft(
     patch: Partial<{ appId: string; configId: string; graphVersion: string }>
@@ -96,6 +109,11 @@ export function AccountsSettingsPage({
   const [customGraphVersion, setCustomGraphVersion] = useState(
     appSettings.defaultMetaGraphVersion || 'v26.0'
   )
+
+  const [addYoutubeModalOpen, setAddYoutubeModalOpen] = useState(false)
+  const [youtubeConnectMode, setYoutubeConnectMode] = useState<'default' | 'custom'>('default')
+  const [customYoutubeClientId, setCustomYoutubeClientId] = useState('')
+  const [customYoutubeClientSecret, setCustomYoutubeClientSecret] = useState('')
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -137,6 +155,22 @@ export function AccountsSettingsPage({
     setAddModalOpen(true)
   }
 
+  function openAddYoutubeModal(): void {
+    setError('')
+    setModalError('')
+    setNotice('')
+    setYoutubeConnectMode('default')
+    setCustomYoutubeClientId('')
+    setCustomYoutubeClientSecret('')
+    setAddYoutubeModalOpen(true)
+  }
+
+  function closeAddYoutubeModal(): void {
+    setCustomYoutubeClientId('')
+    setCustomYoutubeClientSecret('')
+    setAddYoutubeModalOpen(false)
+  }
+
   async function handleSaveDefaultMeta(): Promise<void> {
     const version = defaultGraphVersion.trim()
     if (version && !GRAPH_VERSION_PATTERN.test(version)) {
@@ -153,6 +187,31 @@ export function AccountsSettingsPage({
         }),
       { successMessage: 'Đã lưu cấu hình Meta App mặc định.' }
     )
+  }
+
+  async function handleSaveDefaultYoutube(): Promise<void> {
+    const patch: AppSettingsPatch = {
+      defaultYoutubeClientId: defaultYoutubeClientId.trim()
+    }
+    const trimmedSecret = defaultYoutubeClientSecret.trim()
+    if (trimmedSecret) {
+      patch.defaultYoutubeClientSecret = trimmedSecret
+    }
+    const ok = await runAction(() => onSaveAppSettings(patch), {
+      successMessage: 'Đã lưu cấu hình Google / YouTube OAuth mặc định.'
+    })
+    if (ok) {
+      setDefaultYoutubeClientSecret('')
+    }
+  }
+
+  async function handleClearYoutubeSecret(): Promise<void> {
+    const ok = await runAction(() => onSaveAppSettings({ defaultYoutubeClientSecret: '' }), {
+      successMessage: 'Đã xóa Client Secret khỏi kho mã hóa.'
+    })
+    if (ok) {
+      setDefaultYoutubeClientSecret('')
+    }
   }
 
   async function handleSubmitConnectAccount(): Promise<void> {
@@ -175,6 +234,31 @@ export function AccountsSettingsPage({
       inModal: true
     })
     if (ok) setAddModalOpen(false)
+  }
+
+  async function handleSubmitConnectYoutubeAccount(): Promise<void> {
+    if (!onConnectYoutubeAccount) {
+      setModalError('Tính năng kết nối YouTube chưa khả dụng.')
+      return
+    }
+    if (youtubeConnectMode === 'default') {
+      const ok = await runAction(() => onConnectYoutubeAccount(), { inModal: true })
+      if (ok) closeAddYoutubeModal()
+      return
+    }
+
+    const clientId = customYoutubeClientId.trim()
+    const clientSecret = customYoutubeClientSecret.trim()
+    if (!clientId || !clientSecret) {
+      setModalError('Kiểm tra Google Client ID và Client Secret.')
+      setNotice('')
+      return
+    }
+
+    const ok = await runAction(() => onConnectYoutubeAccount({ clientId, clientSecret }), {
+      inModal: true
+    })
+    if (ok) closeAddYoutubeModal()
   }
 
   function renderChannelRow(channel: Channel, showStatusText: boolean): React.JSX.Element {
@@ -222,7 +306,8 @@ export function AccountsSettingsPage({
         <div>
           <Typography.Title level={1}>Tài khoản & Cài đặt</Typography.Title>
           <Typography.Text type="secondary">
-            Quản lý cấu hình Meta App, nhiều tài khoản Facebook/Instagram và tùy chọn Windows.
+            Quản lý cấu hình Meta App, Google / YouTube OAuth, nhiều tài khoản
+            Facebook/Instagram/YouTube và tùy chọn Windows.
           </Typography.Text>
         </div>
       </div>
@@ -281,32 +366,113 @@ export function AccountsSettingsPage({
         </div>
       </Card>
 
+      <Card className="app-card" title="Google / YouTube OAuth mặc định">
+        <div className="settings-form-grid settings-form-grid--two">
+          <div className="field-stack">
+            <label className="field-label" htmlFor="default-youtube-client-id">
+              Client ID mặc định
+            </label>
+            <Input
+              id="default-youtube-client-id"
+              value={defaultYoutubeClientId}
+              disabled={effectiveBusy}
+              placeholder="Ví dụ: 123456789-abc.apps.googleusercontent.com"
+              onChange={(event) =>
+                setYoutubeDraft({ key: propYoutubeKey, clientId: event.target.value })
+              }
+            />
+          </div>
+
+          <div className="field-stack">
+            <label className="field-label" htmlFor="default-youtube-client-secret">
+              Client Secret mặc định
+            </label>
+            <Input.Password
+              id="default-youtube-client-secret"
+              value={defaultYoutubeClientSecret}
+              disabled={effectiveBusy}
+              placeholder={
+                appSettings.hasDefaultYoutubeClientSecret
+                  ? 'Đã lưu (để trống nếu giữ nguyên)'
+                  : 'Nhập Google Client Secret'
+              }
+              onChange={(event) => setDefaultYoutubeClientSecret(event.target.value)}
+            />
+          </div>
+
+          <div className="settings-form-actions">
+            <Button
+              type="primary"
+              disabled={effectiveBusy}
+              onClick={() => void handleSaveDefaultYoutube()}
+            >
+              Lưu cấu hình Google
+            </Button>
+            {appSettings.hasDefaultYoutubeClientSecret && (
+              <Button disabled={effectiveBusy} onClick={() => void handleClearYoutubeSecret()}>
+                Xóa Client Secret
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="settings-secret-status">
+          {appSettings.hasDefaultYoutubeClientSecret ? (
+            <Tag color="success">Đã lưu Client Secret được mã hóa</Tag>
+          ) : (
+            <Typography.Text type="secondary">
+              Chưa lưu Google Client Secret mặc định.
+            </Typography.Text>
+          )}
+        </div>
+      </Card>
+
       <Card
         className="app-card"
-        title="Tài khoản Meta đã kết nối"
+        title="Tài khoản đã kết nối"
         extra={
-          <Button
-            type="primary"
-            icon={<PlusOutlined aria-hidden="true" />}
-            disabled={effectiveBusy}
-            onClick={openAddAccountModal}
-          >
-            Thêm tài khoản Meta
-          </Button>
+          <Space size="small" wrap>
+            <Button
+              type="primary"
+              icon={<PlusOutlined aria-hidden="true" />}
+              disabled={effectiveBusy}
+              onClick={openAddAccountModal}
+            >
+              Thêm tài khoản Meta
+            </Button>
+            <Button
+              className="youtube-connect-btn"
+              icon={<PlusOutlined aria-hidden="true" />}
+              disabled={effectiveBusy}
+              onClick={openAddYoutubeModal}
+            >
+              Thêm tài khoản YouTube
+            </Button>
+          </Space>
         }
       >
         {connections.length === 0 ? (
           <Empty
-            description="Chưa có tài khoản Meta nào được kết nối."
+            description="Chưa có tài khoản nào được kết nối."
             image={Empty.PRESENTED_IMAGE_SIMPLE}
           >
-            <Button type="primary" disabled={effectiveBusy} onClick={openAddAccountModal}>
-              Thêm tài khoản Meta
-            </Button>
+            <Space size="small" wrap>
+              <Button type="primary" disabled={effectiveBusy} onClick={openAddAccountModal}>
+                Thêm tài khoản Meta
+              </Button>
+              <Button
+                className="youtube-connect-btn"
+                disabled={effectiveBusy}
+                onClick={openAddYoutubeModal}
+              >
+                Thêm tài khoản YouTube
+              </Button>
+            </Space>
           </Empty>
         ) : (
           <div className="connection-list">
             {connections.map((connection) => {
+              const isYoutube = connection.provider === 'youtube'
               const statusMeta = CONNECTION_STATUS_META[connection.status]
               const ownedChannels = channelsByConnection.get(connection.id) ?? []
 
@@ -315,13 +481,27 @@ export function AccountsSettingsPage({
                   <div className="connection-card-header">
                     <div>
                       <Space size="small" wrap>
+                        <Tag color={isYoutube ? 'red' : 'blue'}>
+                          {isYoutube ? 'YouTube' : 'Meta'}
+                        </Tag>
                         <Typography.Text strong>{connection.name}</Typography.Text>
                         <Tag color={statusMeta.color}>{statusMeta.label}</Tag>
                       </Space>
                       <div className="connection-meta tabular-nums">
-                        <span>App ID: {connection.appId || '—'}</span>
-                        <span>Config ID: {connection.configId || '—'}</span>
-                        <span>Graph: {connection.graphVersion}</span>
+                        {isYoutube ? (
+                          <>
+                            <span>Client ID: {connection.appId || '—'}</span>
+                            {connection.externalAccountId && (
+                              <span>Channel ID: {connection.externalAccountId}</span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <span>App ID: {connection.appId || '—'}</span>
+                            <span>Config ID: {connection.configId || '—'}</span>
+                            <span>Graph: {connection.graphVersion}</span>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -334,7 +514,11 @@ export function AccountsSettingsPage({
                         Kết nối lại
                       </Button>
                       <Popconfirm
-                        title="Ngắt kết nối tài khoản Meta này?"
+                        title={
+                          isYoutube
+                            ? 'Ngắt kết nối tài khoản YouTube này?'
+                            : 'Ngắt kết nối tài khoản Meta này?'
+                        }
                         description="Token đăng bài sẽ bị xóa khỏi máy, hàng đợi và nhật ký vẫn được giữ lại."
                         okText="Xác nhận"
                         cancelText="Quay lại"
@@ -377,7 +561,9 @@ export function AccountsSettingsPage({
                     </Typography.Text>
                     {ownedChannels.length === 0 ? (
                       <Typography.Text type="secondary">
-                        Chưa có Page hoặc tài khoản Instagram nào thuộc kết nối này.
+                        {isYoutube
+                          ? 'Chưa có kênh YouTube nào thuộc kết nối này.'
+                          : 'Chưa có Page hoặc tài khoản Instagram nào thuộc kết nối này.'}
                       </Typography.Text>
                     ) : (
                       ownedChannels.map((channel) => renderChannelRow(channel, true))
@@ -406,7 +592,7 @@ export function AccountsSettingsPage({
               <Typography.Text strong>Số lượt upload đồng thời tối đa</Typography.Text>
               <div>
                 <Typography.Text type="secondary">
-                  Giới hạn số video tải lên Meta cùng lúc khi nhiều kênh trùng khung giờ (1–5).
+                  Giới hạn số video tải lên cùng lúc khi nhiều kênh trùng khung giờ (1–5).
                 </Typography.Text>
               </div>
             </div>
@@ -567,6 +753,85 @@ export function AccountsSettingsPage({
                   disabled={effectiveBusy}
                   placeholder="v26.0"
                   onChange={(event) => setCustomGraphVersion(event.target.value)}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        title="Thêm tài khoản YouTube"
+        open={addYoutubeModalOpen}
+        okText="Đăng nhập Google"
+        cancelText="Hủy"
+        confirmLoading={effectiveBusy}
+        onCancel={() => {
+          if (!effectiveBusy) closeAddYoutubeModal()
+        }}
+        onOk={() => void handleSubmitConnectYoutubeAccount()}
+      >
+        <div className="modal-stack">
+          {modalError && <Alert type="error" showIcon title={modalError} />}
+
+          <Typography.Text type="secondary">
+            Google sẽ mở trình duyệt hệ thống để xác thực và cấp quyền tải lên YouTube Shorts.
+          </Typography.Text>
+
+          <Radio.Group
+            value={youtubeConnectMode}
+            onChange={(event) => setYoutubeConnectMode(event.target.value as 'default' | 'custom')}
+          >
+            <Space orientation="vertical">
+              <Radio value="default">Dùng cấu hình Google mặc định</Radio>
+              <Radio value="custom">Nhập Client ID / Client Secret riêng cho tài khoản này</Radio>
+            </Space>
+          </Radio.Group>
+
+          {youtubeConnectMode === 'default' ? (
+            <Alert
+              type={
+                appSettings.defaultYoutubeClientId && appSettings.hasDefaultYoutubeClientSecret
+                  ? 'info'
+                  : 'warning'
+              }
+              showIcon
+              title={
+                appSettings.defaultYoutubeClientId && appSettings.hasDefaultYoutubeClientSecret
+                  ? `Dùng Client ID ${appSettings.defaultYoutubeClientId}`
+                  : 'Chưa cấu hình Google / YouTube OAuth mặc định'
+              }
+              description={
+                appSettings.defaultYoutubeClientId && appSettings.hasDefaultYoutubeClientSecret
+                  ? 'Client Secret mặc định đã được mã hóa. Nhấn Đăng nhập Google để tiếp tục trên trình duyệt hệ thống.'
+                  : 'Vui lòng lưu Client ID và Client Secret mặc định trước, hoặc chọn nhập cấu hình riêng.'
+              }
+            />
+          ) : (
+            <div className="modal-stack">
+              <div className="field-stack">
+                <label className="field-label" htmlFor="custom-youtube-client-id">
+                  Client ID
+                </label>
+                <Input
+                  id="custom-youtube-client-id"
+                  value={customYoutubeClientId}
+                  disabled={effectiveBusy}
+                  placeholder="Nhập Google OAuth Client ID"
+                  onChange={(event) => setCustomYoutubeClientId(event.target.value)}
+                />
+              </div>
+
+              <div className="field-stack">
+                <label className="field-label" htmlFor="custom-youtube-client-secret">
+                  Client Secret
+                </label>
+                <Input.Password
+                  id="custom-youtube-client-secret"
+                  value={customYoutubeClientSecret}
+                  disabled={effectiveBusy}
+                  placeholder="Nhập Google OAuth Client Secret"
+                  onChange={(event) => setCustomYoutubeClientSecret(event.target.value)}
                 />
               </div>
             </div>

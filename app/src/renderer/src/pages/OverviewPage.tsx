@@ -3,7 +3,7 @@ import type { TableColumnsType } from 'antd'
 import type {
   Channel,
   ChannelSchedule,
-  MetaConnectionSummary,
+  PlatformConnectionSummary,
   QueueItem
 } from '../../../shared/importTypes'
 import { PlatformBadge } from '../components/PlatformBadge'
@@ -15,7 +15,7 @@ import {
 } from '../styles/theme'
 
 export interface OverviewPageProps {
-  connections: MetaConnectionSummary[]
+  connections: PlatformConnectionSummary[]
   channels: Channel[]
   queue: QueueItem[]
   channelSchedules: Record<string, ChannelSchedule>
@@ -34,7 +34,7 @@ interface ChannelHealthStatus {
 
 interface ChannelHealthRow {
   channel: Channel
-  connection: MetaConnectionSummary | null
+  connection: PlatformConnectionSummary | null
   status: ChannelHealthStatus
   queuedCount: number
   depletionIso: string | null
@@ -42,7 +42,7 @@ interface ChannelHealthRow {
 }
 
 function resolveChannelStatus(
-  connection: MetaConnectionSummary | null,
+  connection: PlatformConnectionSummary | null,
   schedule: ChannelSchedule | undefined
 ): ChannelHealthStatus {
   if (connection?.status === 'reconnect_required') {
@@ -59,7 +59,7 @@ function resolveChannelStatus(
 
 function buildHealthRow(
   channel: Channel,
-  connection: MetaConnectionSummary | null,
+  connection: PlatformConnectionSummary | null,
   schedule: ChannelSchedule | undefined,
   channelItems: QueueItem[]
 ): ChannelHealthRow {
@@ -79,7 +79,8 @@ function buildHealthRow(
   const issueError = issueItems.find((item) => item.error)?.error ?? null
   let prominentError: string | null = null
   if (connection?.status === 'reconnect_required') {
-    prominentError = connection.lastError || 'Phiên đăng nhập Meta đã hết hạn.'
+    const providerLabel = connection.provider === 'youtube' ? 'YouTube' : 'Meta'
+    prominentError = connection.lastError || `Phiên đăng nhập ${providerLabel} đã hết hạn.`
   } else if (issueItems.length > 0) {
     prominentError = issueError
       ? `${issueItems.length} bài cần xử lý · ${issueError}`
@@ -161,7 +162,7 @@ export function OverviewPage({
       )
     },
     {
-      title: 'Tài khoản Meta',
+      title: 'Tài khoản',
       key: 'connection',
       render: (_, row) => row.connection?.name ?? 'Chưa gán tài khoản'
     },
@@ -232,7 +233,7 @@ export function OverviewPage({
         <div>
           <Typography.Title level={1}>Tổng quan vận hành</Typography.Title>
           <Typography.Text type="secondary">
-            Theo dõi sức khỏe tài khoản Meta, lịch đăng kế tiếp và tồn kho hàng đợi theo kênh.
+            Theo dõi sức khỏe tài khoản, lịch đăng kế tiếp và tồn kho hàng đợi theo kênh.
           </Typography.Text>
         </div>
       </div>
@@ -241,7 +242,7 @@ export function OverviewPage({
         <Alert
           type="warning"
           showIcon
-          title={`Có ${reconnectConnections.length} tài khoản Meta cần kết nối lại`}
+          title={`Có ${reconnectConnections.length} tài khoản cần kết nối lại`}
           description={reconnectConnections.map((c) => c.name).join(', ')}
           action={
             <Button size="small" onClick={onOpenSettings}>
@@ -286,11 +287,11 @@ export function OverviewPage({
       <Card className="app-card" title="Sức khỏe từng kênh">
         {channels.length === 0 ? (
           <Empty
-            description="Chưa có kênh Facebook hoặc Instagram nào được kết nối."
+            description="Chưa có kênh Facebook, Instagram hoặc YouTube nào được kết nối."
             image={Empty.PRESENTED_IMAGE_SIMPLE}
           >
             <Button type="primary" onClick={onOpenSettings}>
-              Kết nối tài khoản Meta
+              Kết nối tài khoản
             </Button>
           </Empty>
         ) : enabledChannels.length === 0 ? (
