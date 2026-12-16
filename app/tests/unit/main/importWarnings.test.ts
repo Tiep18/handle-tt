@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { Channel } from '../../../src/shared/importTypes'
 import {
   findSamePlatformMultiChannelRows,
-  hasInstagramLinkWarning
+  hasInstagramLinkWarning,
+  hasYoutubeLinkWarning
 } from '../../../src/shared/importWarnings'
 
 function makeChannels(): Map<string, Channel> {
@@ -52,6 +53,30 @@ function makeChannels(): Map<string, Channel> {
         connectionId: 'meta:u2',
         enabled: true,
         linkedPageId: '2',
+        lastImportDir: null
+      }
+    ],
+    [
+      'youtube:1',
+      {
+        id: 'youtube:1',
+        name: 'YT Channel 1',
+        platform: 'youtube',
+        connectionId: 'youtube:u1',
+        enabled: true,
+        linkedPageId: null,
+        lastImportDir: null
+      }
+    ],
+    [
+      'youtube:2',
+      {
+        id: 'youtube:2',
+        name: 'YT Channel 2',
+        platform: 'youtube',
+        connectionId: 'youtube:u2',
+        enabled: true,
+        linkedPageId: null,
         lastImportDir: null
       }
     ]
@@ -137,5 +162,88 @@ describe('importWarnings', () => {
       { rowNumber: 6, platform: 'facebook', count: 2 },
       { rowNumber: 6, platform: 'instagram', count: 2 }
     ])
+  })
+
+  it('detects YouTube link warnings in comment or description only on non-error rows with YouTube channels', () => {
+    const channels = makeChannels()
+
+    expect(
+      hasYoutubeLinkWarning(
+        [
+          {
+            rowNumber: 2,
+            description: 'Mô tả không có link',
+            comment: 'Mua ngay tại https://shop.example/item',
+            error: null
+          }
+        ],
+        () => ['youtube:1'],
+        channels
+      )
+    ).toBe(true)
+
+    expect(
+      hasYoutubeLinkWarning(
+        [
+          {
+            rowNumber: 2,
+            description: 'Xem tại www.example.com/shorts',
+            comment: '',
+            error: null
+          }
+        ],
+        () => ['facebook:1', 'youtube:1'],
+        channels
+      )
+    ).toBe(true)
+
+    expect(
+      hasYoutubeLinkWarning(
+        [
+          {
+            rowNumber: 2,
+            description: 'https://shop.example/item',
+            comment: 'https://shop.example/comment',
+            error: null
+          }
+        ],
+        () => ['facebook:1', 'instagram:1'],
+        channels
+      )
+    ).toBe(false)
+
+    expect(
+      hasYoutubeLinkWarning(
+        [
+          {
+            rowNumber: 2,
+            description: 'https://shop.example/item',
+            comment: '',
+            error: 'Missing video'
+          }
+        ],
+        () => ['youtube:1'],
+        channels
+      )
+    ).toBe(false)
+  })
+
+  it('flags non-error rows selecting >= 2 YouTube channels while allowing 1 FB + 1 IG + 1 YT', () => {
+    const channels = makeChannels()
+    const selectionByRow = new Map<number, string[]>([
+      [2, ['facebook:1', 'instagram:1', 'youtube:1']],
+      [3, ['youtube:1', 'youtube:2']],
+      [4, ['youtube:1', 'youtube:2']]
+    ])
+
+    const rows = [
+      { rowNumber: 2, error: null },
+      { rowNumber: 3, error: null },
+      { rowNumber: 4, error: 'Invalid MP4' }
+    ]
+
+    expect(
+      findSamePlatformMultiChannelRows(rows, (row) => selectionByRow.get(row) ?? [], channels)
+    ).toEqual([{ rowNumber: 3, platform: 'youtube', count: 2 }])
   })
 })

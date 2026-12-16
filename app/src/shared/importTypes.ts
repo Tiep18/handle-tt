@@ -1,13 +1,23 @@
-export type MetaConnectionStatus = 'active' | 'reconnect_required' | 'disconnected'
+export type PlatformProvider = 'meta' | 'youtube'
 
-export interface MetaConnectionSummary {
+export type ChannelPlatform = 'facebook' | 'instagram' | 'youtube'
+
+export type YouTubePrivacyStatus = 'public' | 'unlisted' | 'private'
+
+export type PlatformConnectionStatus = 'active' | 'reconnect_required' | 'disconnected'
+
+export type MetaConnectionStatus = PlatformConnectionStatus
+
+export interface PlatformConnectionSummary {
   id: string
-  metaUserId: string
+  provider?: PlatformProvider
+  externalAccountId?: string
+  metaUserId?: string
   name: string
   appId: string
   configId: string
   graphVersion: string
-  status: MetaConnectionStatus
+  status: PlatformConnectionStatus
   lastError: string | null
   grantedScopes: string[]
   declinedScopes: string[]
@@ -15,18 +25,32 @@ export interface MetaConnectionSummary {
   updatedAt: string
 }
 
+export type MetaConnectionSummary = PlatformConnectionSummary
+
 export interface Channel {
   id: string
   name: string
-  platform: 'facebook' | 'instagram'
+  platform: ChannelPlatform
   connectionId: string | null
   enabled: boolean
   linkedPageId: string | null
   lastImportDir: string | null
+  youtubePrivacy?: YouTubePrivacyStatus
+  youtubeMadeForKids?: boolean
 }
 
 export type ChannelInput = Pick<Channel, 'id' | 'name' | 'platform'> &
-  Partial<Pick<Channel, 'connectionId' | 'enabled' | 'linkedPageId' | 'lastImportDir'>>
+  Partial<
+    Pick<
+      Channel,
+      | 'connectionId'
+      | 'enabled'
+      | 'linkedPageId'
+      | 'lastImportDir'
+      | 'youtubePrivacy'
+      | 'youtubeMadeForKids'
+    >
+  >
 
 export interface SaveConnectionChannelInput {
   id: string
@@ -59,6 +83,14 @@ export interface AppSettings {
   defaultMetaConfigId: string
   defaultMetaGraphVersion: string
   maxConcurrentUploads: number
+  defaultYoutubeClientId?: string
+  hasDefaultYoutubeClientSecret?: boolean
+}
+
+export interface AppSettingsPatch extends Partial<
+  Omit<AppSettings, 'hasDefaultYoutubeClientSecret'>
+> {
+  defaultYoutubeClientSecret?: string
 }
 
 export type AuditLevel = 'info' | 'warning' | 'error'
@@ -101,8 +133,12 @@ export interface ImportRow {
   rowNumber: number
   filename: string
   videoPath: string | null
+  title?: string
+  description?: string
+  tags?: string[]
   caption: string
   comment: string
+  legacyFormat?: boolean
   error: string | null
   warning: string | null
 }
@@ -116,6 +152,9 @@ export interface QueueItem {
   id: number
   channelId: string
   videoPath: string
+  title?: string
+  description?: string
+  tags?: string[]
   caption: string
   comment: string
   scheduledAt: string
@@ -127,6 +166,14 @@ export interface QueueItem {
   retryCount: number
   nextRetryAt: string | null
   retryStage: 'publish' | 'comment' | null
+}
+
+export interface UpdateScheduledInput {
+  title?: string
+  description?: string
+  tags?: string[] | string
+  caption?: string
+  comment: string
 }
 
 export type QueueState =
@@ -168,9 +215,17 @@ export interface ImportApi {
     configId: string
     graphVersion: string
   }): Promise<SaveConnectionResult>
+  connectYoutubeAccount?(config?: {
+    clientId: string
+    clientSecret: string
+  }): Promise<SaveConnectionResult>
   reconnectConnection(connectionId: string): Promise<SaveConnectionResult>
   disconnectConnection(connectionId: string): Promise<void>
   setChannelEnabled(channelId: string, enabled: boolean): Promise<Channel>
+  setChannelYoutubeOptions?(
+    channelId: string,
+    options: { privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }
+  ): Promise<Channel>
   appSettings(): Promise<AppSettings>
   updateAppSettings(patch: Partial<AppSettings>): Promise<AppSettings>
   auditEvents(filter?: AuditFilter): Promise<AuditEvent[]>
