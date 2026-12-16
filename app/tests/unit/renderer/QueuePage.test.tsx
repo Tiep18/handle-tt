@@ -851,4 +851,57 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
       })
     })
   })
+
+  it('uses fixed table layout with compact horizontal budget and ellipsis for long filenames', () => {
+    const longFilename =
+      '20261130_7713849187753790741_Me_man_cai_mau_vang_nay_qua_miellebloombead_beads.mp4'
+    const queue: QueueItem[] = [
+      {
+        ...makeQueue()[0],
+        id: 301,
+        videoPath: `C:/videos/${longFilename}`,
+        title: 'Tiêu đề rất dài để kiểm tra cắt gọn bằng dấu ba chấm trên bảng hàng đợi',
+        description: 'Mô tả rất dài để kiểm tra không đẩy rộng bảng theo nội dung'
+      }
+    ]
+    const { container } = render(
+      <ConfigProvider theme={handleTtTheme}>
+        <QueuePage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          queue={queue}
+          channelSchedules={makeSchedules()}
+          auditEvents={makeAuditEvents()}
+          onImportForChannel={vi.fn()}
+          onSaveChannelSchedule={vi.fn().mockResolvedValue(undefined)}
+          onSaveYoutubeOptions={vi.fn().mockResolvedValue(undefined)}
+          onApplyScheduleBulk={vi.fn().mockResolvedValue(undefined)}
+          onUpdateScheduled={vi.fn().mockResolvedValue(undefined)}
+          onMoveScheduled={vi.fn().mockResolvedValue(undefined)}
+          onUnlockScheduled={vi.fn().mockResolvedValue(undefined)}
+          onCancelScheduled={vi.fn().mockResolvedValue(undefined)}
+          onRetryComment={vi.fn().mockResolvedValue(undefined)}
+          onResumeInstagram={vi.fn().mockResolvedValue('Đã kiểm tra')}
+          onRequeueReview={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfigProvider>
+    )
+
+    const table = container.querySelector('.ant-table-content table') as HTMLElement | null
+    expect(table).not.toBeNull()
+    expect(table!.style.tableLayout).toBe('fixed')
+    expect(table!.style.width).toBe('760px')
+    expect(table!.style.minWidth).toBe('100%')
+
+    const videoSpan = screen.getByText(longFilename)
+    expect(videoSpan).toHaveClass('table-ellipsis-cell')
+    expect(videoSpan).toHaveAttribute('title', longFilename)
+
+    const switcher = screen.getByLabelText('Danh sách kênh')
+    fireEvent.click(within(switcher).getByText('Page Hoa Alpha'))
+    const singleChannelTable = container.querySelector(
+      '.ant-table-content table'
+    ) as HTMLElement | null
+    expect(singleChannelTable!.style.width).toBe('640px')
+  })
 })

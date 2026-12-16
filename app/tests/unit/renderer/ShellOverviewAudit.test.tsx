@@ -398,6 +398,67 @@ describe('PlatformBadge, AppShell, OverviewPage, AuditLogPage', () => {
       expect(onFilterChange).toHaveBeenCalledWith({ level: 'warning_or_error' })
     })
   })
+
+  it('uses fixed table layout on OverviewPage and AuditLogPage with wrapping for long IDs', () => {
+    const longDetail =
+      'Client ID 1057837908211-camqlgp3883juhuaunjotop6774ntfv7.apps.googleusercontent.com · 1 kênh'
+    const longSummary = 'Kết nối tài khoản YouTube: Tiếp Phạm'
+    const { container, unmount } = render(
+      <ConfigProvider theme={handleTtTheme}>
+        <OverviewPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          queue={makeQueue()}
+          channelSchedules={{}}
+          onOpenChannelQueue={vi.fn()}
+          onImportForChannel={vi.fn()}
+          onReconnectConnection={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    const overviewTable = container.querySelector('.ant-table-content table') as HTMLElement | null
+    expect(overviewTable).not.toBeNull()
+    expect(overviewTable!.style.tableLayout).toBe('fixed')
+    expect(overviewTable!.style.width).toBe('960px')
+    expect(overviewTable!.style.minWidth).toBe('100%')
+
+    unmount()
+
+    const { container: auditContainer } = render(
+      <ConfigProvider theme={handleTtTheme}>
+        <AuditLogPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          events={[
+            {
+              id: 99,
+              createdAt: '2026-12-16T06:55:43.000Z',
+              level: 'info',
+              category: 'auth',
+              connectionId: 'meta:u1',
+              channelId: 'facebook:p1',
+              queueItemId: null,
+              summary: longSummary,
+              detail: longDetail
+            }
+          ]}
+          onFilterChange={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    const auditTable = auditContainer.querySelector(
+      '.ant-table-content table'
+    ) as HTMLElement | null
+    expect(auditTable).not.toBeNull()
+    expect(auditTable!.style.tableLayout).toBe('fixed')
+    expect(auditTable!.style.width).toBe('920px')
+    expect(auditTable!.style.minWidth).toBe('100%')
+    expect(screen.getByText(longSummary)).toHaveClass('table-wrap-cell')
+    expect(screen.getByText(longDetail)).toHaveClass('table-wrap-cell')
+  })
 })
 
 describe('App navigation state resets', () => {

@@ -154,34 +154,50 @@ export function OverviewPage({
     {
       title: 'Kênh',
       key: 'channel',
+      width: 185,
       render: (_, row) => (
         <div className="channel-cell">
           <PlatformBadge platform={row.channel.platform} />
-          <Typography.Text strong>{row.channel.name}</Typography.Text>
+          <Typography.Text className="table-wrap-cell" strong>
+            {row.channel.name}
+          </Typography.Text>
         </div>
       )
     },
     {
       title: 'Tài khoản',
       key: 'connection',
-      render: (_, row) => row.connection?.name ?? 'Chưa gán tài khoản'
+      width: 120,
+      ellipsis: true,
+      render: (_, row) => {
+        const name = row.connection?.name ?? 'Chưa gán tài khoản'
+        return (
+          <span className="table-ellipsis-cell" title={name}>
+            {name}
+          </span>
+        )
+      }
     },
     {
       title: 'Trạng thái',
       key: 'status',
-      width: 150,
-      render: (_, row) => <Tag color={row.status.color}>{row.status.label}</Tag>
+      width: 120,
+      render: (_, row) => (
+        <Tag className="table-wrap-tag" color={row.status.color}>
+          {row.status.label}
+        </Tag>
+      )
     },
     {
       title: 'Bài đang chờ',
       dataIndex: 'queuedCount',
-      width: 120,
+      width: 92,
       render: (value: number) => <span className="tabular-nums">{value}</span>
     },
     {
       title: 'Dự kiến cạn hàng đợi',
       key: 'depletion',
-      width: 170,
+      width: 126,
       render: (_, row) => (
         <span className="tabular-nums">
           {row.depletionIso ? formatVietnamDate(row.depletionIso) : 'Hết hàng đợi'}
@@ -193,7 +209,9 @@ export function OverviewPage({
       key: 'error',
       render: (_, row) =>
         row.prominentError ? (
-          <Typography.Text type="danger">{row.prominentError}</Typography.Text>
+          <Typography.Text className="table-wrap-cell" type="danger">
+            {row.prominentError}
+          </Typography.Text>
         ) : (
           <Typography.Text type="secondary">—</Typography.Text>
         )
@@ -201,7 +219,7 @@ export function OverviewPage({
     {
       title: 'Thao tác',
       key: 'actions',
-      width: 280,
+      width: 196,
       render: (_, row) => (
         <Space size="small" wrap>
           <Button size="small" onClick={() => onOpenChannelQueue(row.channel.id)}>
@@ -306,9 +324,11 @@ export function OverviewPage({
         ) : (
           <Table<ChannelHealthRow>
             size="small"
+            tableLayout="fixed"
             rowKey={(row) => row.channel.id}
             dataSource={healthRows}
             columns={columns}
+            scroll={{ x: 960 }}
             pagination={false}
           />
         )}

@@ -450,7 +450,7 @@ body {
 /* Queue Page (Master-Detail 2-column workspace) */
 .queue-master-detail {
   display: grid;
-  grid-template-columns: 296px minmax(0, 1fr);
+  grid-template-columns: 268px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -792,7 +792,12 @@ body {
 
 .import-content-desc {
   margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
   font-size: 13px;
   color: #16211e;
@@ -802,6 +807,69 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+}
+
+.import-tag-list .ant-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-inline-end: 0;
+}
+
+.row-channels .ant-select-selection-item {
+  max-width: 100%;
+}
+
+.table-ellipsis-cell {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-wrap-cell {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.table-wrap-tag.ant-tag {
+  margin-inline-end: 0;
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  line-height: 1.35;
+  padding-block: 2px;
+}
+
+.queue-content-cell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 2px;
+}
+
+.queue-content-title {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: #16211e;
+}
+
+.queue-content-desc {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #556560;
+}
+
+.queue-content-desc--primary {
+  color: #16211e;
 }
 
 .import-footer {

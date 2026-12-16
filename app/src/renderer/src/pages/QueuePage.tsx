@@ -240,7 +240,7 @@ export function QueuePage({
     {
       title: 'Giờ đăng',
       dataIndex: 'scheduledAt',
-      width: 185,
+      width: 118,
       render: (value: string, item) => (
         <Space orientation="vertical" size={2}>
           <span className="tabular-nums">{formatVietnamDateTime(value)}</span>
@@ -253,13 +253,20 @@ export function QueuePage({
           {
             title: 'Kênh',
             dataIndex: 'channelId',
-            width: 190,
+            width: 136,
+            ellipsis: true,
             render: (channelId: string) => {
               const channel = channelById.get(channelId)
               return channel ? (
-                <PlatformBadge platform={channel.platform} label={channel.name} />
+                <PlatformBadge
+                  platform={channel.platform}
+                  label={channel.name}
+                  title={channel.name}
+                />
               ) : (
-                channelId
+                <span className="table-ellipsis-cell" title={channelId}>
+                  {channelId}
+                </span>
               )
             }
           }
@@ -268,56 +275,73 @@ export function QueuePage({
     {
       title: 'Video',
       dataIndex: 'videoPath',
-      width: 175,
+      width: 145,
       ellipsis: true,
-      render: (value: string) => value.split(/[\\/]/).at(-1) ?? value
+      render: (value: string) => {
+        const filename = value.split(/[\\/]/).at(-1) ?? value
+        return (
+          <span className="table-ellipsis-cell" title={filename}>
+            {filename}
+          </span>
+        )
+      }
     },
     {
       title: 'Nội dung',
       key: 'content',
-      ellipsis: true,
       render: (_, item) => {
         const title = item.title?.trim() ?? ''
         const description = item.description?.trim() ?? ''
         if (!title && !description) {
-          return item.caption
+          return (
+            <span className="queue-content-desc queue-content-desc--primary" title={item.caption}>
+              {item.caption}
+            </span>
+          )
         }
         return (
-          <Space orientation="vertical" size={0} style={{ width: '100%' }}>
+          <div className="queue-content-cell">
             {title && (
-              <Typography.Text strong ellipsis>
+              <span className="queue-content-title" title={title}>
                 {title}
-              </Typography.Text>
+              </span>
             )}
             {description && (
-              <Typography.Text type={title ? 'secondary' : undefined} ellipsis>
+              <span
+                className={`queue-content-desc${title ? '' : ' queue-content-desc--primary'}`}
+                title={description}
+              >
                 {description}
-              </Typography.Text>
+              </span>
             )}
-          </Space>
+          </div>
         )
       }
     },
     {
       title: 'Trạng thái',
       key: 'state',
-      width: 210,
+      width: 136,
       render: (_, item) => {
         if (item.state === 'retry_wait' && item.nextRetryAt) {
           return (
-            <Tag color="warning" className="tabular-nums">
+            <Tag color="warning" className="table-wrap-tag tabular-nums">
               {`Thử lại ${item.retryCount}/3 · ${formatVietnamDateTime(item.nextRetryAt)}`}
             </Tag>
           )
         }
         const meta = QUEUE_STATE_META[item.state]
-        return <Tag color={meta.color}>{meta.label}</Tag>
+        return (
+          <Tag className="table-wrap-tag" color={meta.color}>
+            {meta.label}
+          </Tag>
+        )
       }
     },
     {
       title: 'Thao tác',
       key: 'actions',
-      width: 96,
+      width: 82,
       render: (_, item) => (
         <Button
           size="small"
@@ -560,10 +584,11 @@ export function QueuePage({
 
           <Table<QueueItem>
             size="small"
+            tableLayout="fixed"
             rowKey="id"
             dataSource={displayedItems}
             columns={columns}
-            scroll={{ x: 'max-content' }}
+            scroll={{ x: selectedChannel ? 640 : 760 }}
             pagination={{ pageSize: 10, showSizeChanger: false }}
             locale={{ emptyText: 'Chưa có bài nào trong mục này.' }}
             onRow={(record) => ({

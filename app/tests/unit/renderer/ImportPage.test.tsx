@@ -685,4 +685,46 @@ describe('ImportPage', () => {
       })
     })
   })
+
+  it('uses fixed table layout with 960px budget and ellipsis cells for long filenames and titles', async () => {
+    const longFilename =
+      '20261130_7713849187753790741_Me_man_cai_mau_vang_nay_qua_miellebloombead_beads.mp4'
+    const longTitle = 'Tiêu đề rất dài để kiểm tra tableLayout fixed trên ImportPage'
+    const preview = makePreview([
+      makeRow({
+        rowNumber: 2,
+        filename: longFilename,
+        title: longTitle,
+        description: 'Mô tả ngắn',
+        comment: 'Bình luận dài để kiểm tra cắt gọn'
+      })
+    ])
+
+    const { container } = render(
+      <ConfigProvider theme={handleTtTheme}>
+        <ImportPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          initialPreview={preview}
+          onPreview={vi.fn().mockResolvedValue(preview)}
+          onSave={vi.fn().mockResolvedValue(1)}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    const table = container.querySelector('.ant-table-content table') as HTMLElement | null
+    expect(table).not.toBeNull()
+    expect(table!.style.tableLayout).toBe('fixed')
+    expect(table!.style.width).toBe('960px')
+    expect(table!.style.minWidth).toBe('100%')
+
+    const videoSpan = screen.getByText(longFilename)
+    expect(videoSpan).toHaveClass('table-ellipsis-cell')
+    expect(videoSpan).toHaveAttribute('title', longFilename)
+
+    const titleSpan = screen.getByText(longTitle)
+    expect(titleSpan).toHaveClass('table-ellipsis-cell')
+    expect(titleSpan).toHaveAttribute('title', longTitle)
+  })
 })

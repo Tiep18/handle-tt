@@ -246,20 +246,40 @@ export function ImportPage({
   }
 
   const columns: TableColumnsType<ImportRow> = [
-    { title: 'Dòng', dataIndex: 'rowNumber', width: 64 },
-    { title: 'Video', dataIndex: 'filename', width: 160, ellipsis: true },
+    {
+      title: 'Dòng',
+      dataIndex: 'rowNumber',
+      width: 52,
+      render: (value: number) => <span className="tabular-nums">{value}</span>
+    },
+    {
+      title: 'Video',
+      dataIndex: 'filename',
+      width: 136,
+      ellipsis: true,
+      render: (value: string) => (
+        <span className="table-ellipsis-cell" title={value}>
+          {value}
+        </span>
+      )
+    },
     {
       title: 'Tiêu đề',
       dataIndex: 'title',
-      width: 190,
+      width: 150,
       ellipsis: true,
       render: (value: string | undefined) =>
-        value?.trim() ? value : <Typography.Text type="secondary">—</Typography.Text>
+        value?.trim() ? (
+          <span className="table-ellipsis-cell" title={value.trim()}>
+            {value.trim()}
+          </span>
+        ) : (
+          <Typography.Text type="secondary">—</Typography.Text>
+        )
     },
     {
       title: 'Mô tả & Tag',
       key: 'descriptionAndTags',
-      width: 260,
       render: (_, row) => {
         const description = (row.description ?? row.caption).trim()
         const tags = row.tags ?? []
@@ -268,7 +288,11 @@ export function ImportPage({
         }
         return (
           <div className="import-content-summary">
-            {description && <p className="import-content-desc">{description}</p>}
+            {description && (
+              <p className="import-content-desc" title={description}>
+                {description}
+              </p>
+            )}
             {tags.length > 0 && (
               <div className="import-tag-list">
                 {tags.map((tag) => (
@@ -280,10 +304,23 @@ export function ImportPage({
         )
       }
     },
-    { title: 'Bình luận', dataIndex: 'comment', width: 170, ellipsis: true },
+    {
+      title: 'Bình luận',
+      dataIndex: 'comment',
+      width: 120,
+      ellipsis: true,
+      render: (value: string | undefined) =>
+        value?.trim() ? (
+          <span className="table-ellipsis-cell" title={value.trim()}>
+            {value.trim()}
+          </span>
+        ) : (
+          <Typography.Text type="secondary">—</Typography.Text>
+        )
+    },
     {
       title: 'Kênh đăng',
-      width: 270,
+      width: 210,
       render: (_, row) => (
         <Space orientation="vertical" size={4} className="row-channels">
           <Select
@@ -321,7 +358,7 @@ export function ImportPage({
     },
     {
       title: 'Kiểm tra',
-      width: 230,
+      width: 140,
       render: (_, row) => {
         const platformCheck = rowChecks.get(row.rowNumber)
         const effectiveError = row.error ?? platformCheck?.error ?? null
@@ -329,12 +366,24 @@ export function ImportPage({
           (item): item is string => Boolean(item)
         )
         if (effectiveError) {
-          return <Typography.Text type="danger">{effectiveError}</Typography.Text>
+          return (
+            <Typography.Text className="table-wrap-cell" type="danger">
+              {effectiveError}
+            </Typography.Text>
+          )
         }
         if (effectiveWarnings.length > 0) {
-          return <Typography.Text type="warning">{effectiveWarnings.join(' ')}</Typography.Text>
+          return (
+            <Typography.Text className="table-wrap-cell" type="warning">
+              {effectiveWarnings.join(' ')}
+            </Typography.Text>
+          )
         }
-        return <Tag color="green">Hợp lệ</Tag>
+        return (
+          <Tag className="table-wrap-tag" color="green">
+            Hợp lệ
+          </Tag>
+        )
       }
     }
   ]
@@ -474,10 +523,11 @@ export function ImportPage({
 
             <Table<ImportRow>
               size="small"
+              tableLayout="fixed"
               rowKey="rowNumber"
               dataSource={rows}
               columns={columns}
-              scroll={{ x: 'max-content' }}
+              scroll={{ x: 960 }}
               pagination={{ pageSize: 8, showSizeChanger: false }}
             />
 

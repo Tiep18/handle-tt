@@ -68,30 +68,36 @@ export function AuditLogPage({
     {
       title: 'Thời gian',
       dataIndex: 'createdAt',
-      width: 165,
+      width: 144,
       render: (value: string) => (
-        <span className="tabular-nums">{formatVietnamDateTime(value, true)}</span>
+        <span className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+          {formatVietnamDateTime(value, true)}
+        </span>
       )
     },
     {
       title: 'Mức độ',
       dataIndex: 'level',
-      width: 110,
+      width: 96,
       render: (level: AuditLevel) => {
         const meta = LEVEL_META[level]
-        return <Tag color={meta.color}>{meta.label}</Tag>
+        return (
+          <Tag className="table-wrap-tag" color={meta.color}>
+            {meta.label}
+          </Tag>
+        )
       }
     },
     {
       title: 'Danh mục',
       dataIndex: 'category',
-      width: 115,
+      width: 102,
       render: (category: AuditCategory) => CATEGORY_LABELS[category] ?? category
     },
     {
       title: 'Tài khoản / Kênh',
       key: 'scope',
-      width: 220,
+      width: 185,
       render: (_, event) => {
         const channel = event.channelId ? channelById.get(event.channelId) : undefined
         const connection = event.connectionId ? connectionById.get(event.connectionId) : undefined
@@ -101,7 +107,7 @@ export function AuditLogPage({
           event.queueItemId !== null ? `Bài #${event.queueItemId}` : null
         ].filter(Boolean)
         return parts.length ? (
-          <span className="tabular-nums">{parts.join(' · ')}</span>
+          <span className="tabular-nums table-wrap-cell">{parts.join(' · ')}</span>
         ) : (
           <Typography.Text type="secondary">Toàn hệ thống</Typography.Text>
         )
@@ -109,13 +115,19 @@ export function AuditLogPage({
     },
     {
       title: 'Tóm tắt',
-      dataIndex: 'summary'
+      dataIndex: 'summary',
+      width: 230,
+      render: (summary: string) => <span className="table-wrap-cell">{summary}</span>
     },
     {
       title: 'Chi tiết',
       dataIndex: 'detail',
       render: (detail: string | null) =>
-        detail ? detail : <Typography.Text type="secondary">—</Typography.Text>
+        detail ? (
+          <span className="table-wrap-cell">{detail}</span>
+        ) : (
+          <Typography.Text type="secondary">—</Typography.Text>
+        )
     }
   ]
 
@@ -227,10 +239,12 @@ export function AuditLogPage({
 
         <Table<AuditEvent>
           size="small"
+          tableLayout="fixed"
           rowKey="id"
           loading={loading}
           dataSource={events}
           columns={columns}
+          scroll={{ x: 920 }}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           locale={{ emptyText: 'Chưa có sự kiện nhật ký phù hợp.' }}
           style={{ marginTop: 16 }}

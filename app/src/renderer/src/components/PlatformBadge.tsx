@@ -4,6 +4,7 @@ import type { ChannelPlatform } from '../../../shared/importTypes'
 export interface PlatformBadgeProps {
   platform: ChannelPlatform
   label?: string
+  title?: string
 }
 
 const defaultLabels: Record<ChannelPlatform, string> = {
@@ -12,10 +13,10 @@ const defaultLabels: Record<ChannelPlatform, string> = {
   youtube: 'YouTube'
 }
 
-export function PlatformBadge({ platform, label }: PlatformBadgeProps): React.JSX.Element {
+export function PlatformBadge({ platform, label, title }: PlatformBadgeProps): React.JSX.Element {
   const text = label ?? defaultLabels[platform]
   return (
-    <span className={`platform-badge platform-badge--${platform}`}>
+    <span className={`platform-badge platform-badge--${platform}`} title={title ?? text}>
       {platform === 'facebook' ? (
         <FacebookFilled aria-hidden="true" />
       ) : platform === 'instagram' ? (
