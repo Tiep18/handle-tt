@@ -269,6 +269,8 @@ body {
 
 .field-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 5px;
 }
 
@@ -348,12 +350,20 @@ body {
   flex-wrap: wrap;
 }
 
+.connection-card-header > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .connection-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
   font-size: 12.5px;
   color: #556560;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .connection-scopes {
@@ -361,6 +371,12 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.connection-scopes .ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .connection-channels {
@@ -400,8 +416,24 @@ body {
 
 .modal-stack {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 14px;
   margin-top: 8px;
+}
+
+.ant-alert {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.ant-alert .ant-alert-content,
+.ant-alert .ant-alert-title,
+.ant-alert .ant-alert-message,
+.ant-alert .ant-alert-description {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .app-global-alerts {
