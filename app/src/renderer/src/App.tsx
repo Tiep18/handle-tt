@@ -10,7 +10,8 @@ import type {
   PlatformConnectionSummary,
   QueueItem,
   SchedulerSettings,
-  UpdateScheduledInput
+  UpdateScheduledInput,
+  YouTubePrivacyStatus
 } from '../../shared/importTypes'
 import { AppShell } from './components/AppShell'
 import { AccountsSettingsPage } from './pages/AccountsSettingsPage'
@@ -206,6 +207,20 @@ function App(): React.JSX.Element {
     queue.filter((item) => queueIssueStates.has(item.state)).length +
     connections.filter((connection) => connection.status === 'reconnect_required').length
 
+  const handleSaveYoutubeOptions = useCallback(
+    async (
+      channelId: string,
+      options: { privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }
+    ): Promise<void> => {
+      if (!window.api.setChannelYoutubeOptions) {
+        throw new Error('Tính năng cài đặt YouTube chưa khả dụng.')
+      }
+      await window.api.setChannelYoutubeOptions(channelId, options)
+      await refreshState(false)
+    },
+    [refreshState]
+  )
+
   return (
     <ConfigProvider theme={handleTtTheme}>
       <AppShell
@@ -283,6 +298,7 @@ function App(): React.JSX.Element {
               setChannelSchedules((current) => ({ ...current, [channelId]: saved }))
               await refreshState(false)
             }}
+            onSaveYoutubeOptions={handleSaveYoutubeOptions}
             onApplyScheduleBulk={async (input) => {
               await window.api.applyScheduleBulk(input)
               await refreshState(true)

@@ -1,6 +1,22 @@
-import { Alert, Button, Checkbox, Drawer, Input, Select, Space, Tag, Typography } from 'antd'
+import {
+  Alert,
+  Button,
+  Checkbox,
+  Drawer,
+  Input,
+  Select,
+  Space,
+  Switch,
+  Tag,
+  Typography
+} from 'antd'
 import { useState } from 'react'
-import type { Channel, ChannelSchedule, PausedRange } from '../../../shared/importTypes'
+import type {
+  Channel,
+  ChannelSchedule,
+  PausedRange,
+  YouTubePrivacyStatus
+} from '../../../shared/importTypes'
 import { formatIpcError } from '../styles/theme'
 import { PlatformBadge } from './PlatformBadge'
 
@@ -12,6 +28,10 @@ export interface ChannelScheduleDrawerProps {
   busy?: boolean
   onClose: () => void
   onSaveSchedule: (channelId: string, settings: ChannelSchedule) => Promise<void>
+  onSaveYoutubeOptions?: (
+    channelId: string,
+    options: { privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }
+  ) => Promise<void>
   onApplyBulk: (input: {
     settings: ChannelSchedule
     channelIds: string[]
@@ -67,10 +87,14 @@ export function ChannelScheduleDrawer({
   busy = false,
   onClose,
   onSaveSchedule,
+  onSaveYoutubeOptions,
   onApplyBulk
 }: ChannelScheduleDrawerProps): React.JSX.Element {
+  const defaultYoutubePrivacy: YouTubePrivacyStatus = channel?.youtubePrivacy ?? 'public'
+  const defaultYoutubeMadeForKids = Boolean(channel?.youtubeMadeForKids)
   const scheduleKey = `${open ? '1' : '0'}\0${channel?.id ?? ''}\0${schedule.weekdays.join(',')}\0${schedule.times.join(',')}\0${schedule.paused}\0${(schedule.excludedDates ?? []).join(',')}\0${JSON.stringify(schedule.pausedRanges ?? [])}`
   const bulkScopeKey = `${open ? '1' : '0'}\0${channel?.id ?? ''}`
+  const ytKey = `${open ? '1' : '0'}\0${channel?.id ?? ''}\0${defaultYoutubePrivacy}\0${defaultYoutubeMadeForKids}`
 
   const [draft, setDraft] = useState<{
     key: string
@@ -84,6 +108,11 @@ export function ChannelScheduleDrawer({
     key: string
     channelIds: string[]
     includePaused: boolean
+  } | null>(null)
+  const [ytDraft, setYtDraft] = useState<{
+    key: string
+    privacyStatus: YouTubePrivacyStatus
+    madeForKids: boolean
   } | null>(null)
 
   const [newExcludedDate, setNewExcludedDate] = useState('')
@@ -104,6 +133,9 @@ export function ChannelScheduleDrawer({
   const activeBulk = open && channel && bulkDraft?.key === bulkScopeKey ? bulkDraft : null
   const bulkChannelIds = activeBulk?.channelIds ?? []
   const includePaused = activeBulk?.includePaused ?? false
+  const activeYtDraft = open && channel && ytDraft?.key === ytKey ? ytDraft : null
+  const youtubePrivacy = activeYtDraft?.privacyStatus ?? defaultYoutubePrivacy
+  const youtubeMadeForKids = activeYtDraft?.madeForKids ?? defaultYoutubeMadeForKids
   const activeFeedback = open && channel && feedback?.key === bulkScopeKey ? feedback : null
   const effectiveBusy = busy || submitting
 
@@ -111,6 +143,7 @@ export function ChannelScheduleDrawer({
     if (effectiveBusy) return
     setDraft(null)
     setBulkDraft(null)
+    setYtDraft(null)
     setFeedback(null)
     setNewExcludedDate('')
     setNewRangeStart('')
@@ -142,6 +175,16 @@ export function ChannelScheduleDrawer({
       key: bulkScopeKey,
       channelIds: patch.channelIds ?? bulkChannelIds,
       includePaused: patch.includePaused ?? includePaused
+    })
+  }
+
+  function updateYtDraft(
+    patch: Partial<{ privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }>
+  ): void {
+    setYtDraft({
+      key: ytKey,
+      privacyStatus: patch.privacyStatus ?? youtubePrivacy,
+      madeForKids: patch.madeForKids ?? youtubeMadeForKids
     })
   }
 
@@ -231,6 +274,18 @@ export function ChannelScheduleDrawer({
     const settings = buildValidatedSettings()
     if (!settings) return
     await runSave(() => onSaveSchedule(channel.id, settings), 'Đã lưu lịch kênh.')
+  }
+
+  async function handleSaveYoutubeOptions(): Promise<void> {
+    if (!channel || channel.platform !== 'youtube' || !onSaveYoutubeOptions) return
+    await runSave(
+      () =>
+        onSaveYoutubeOptions(channel.id, {
+          privacyStatus: youtubePrivacy,
+          madeForKids: youtubeMadeForKids
+        }),
+      'Đã lưu cài đặt đăng YouTube.'
+    )
   }
 
   async function handleApplyBulk(): Promise<void> {
@@ -427,6 +482,50 @@ export function ChannelScheduleDrawer({
             </Button>
           </Space>
 
+          {channel.platform === 'youtube' && (
+            <section className="drawer-section" aria-label="Cài đặt đăng YouTube">
+              <Typography.Text strong>Cài đặt đăng YouTube</Typography.Text>
+
+              <div className="field-stack">
+                <label className="field-label" htmlFor="youtube-privacy-select">
+                  Quyền riêng tư mặc định
+                </label>
+                <Select<YouTubePrivacyStatus>
+                  id="youtube-privacy-select"
+                  aria-label="Quyền riêng tư mặc định"
+                  value={youtubePrivacy}
+                  disabled={effectiveBusy}
+                  options={[
+                    { value: 'public', label: 'Công khai' },
+                    { value: 'unlisted', label: 'Không công khai' },
+                    { value: 'private', label: 'Riêng tư' }
+                  ]}
+                  onChange={(value) => updateYtDraft({ privacyStatus: value })}
+                />
+              </div>
+
+              <div className="settings-toggle-row">
+                <Typography.Text strong>Nội dung dành cho trẻ em</Typography.Text>
+                <Switch
+                  aria-label="Nội dung dành cho trẻ em"
+                  checked={youtubeMadeForKids}
+                  disabled={effectiveBusy}
+                  onChange={(checked) => updateYtDraft({ madeForKids: checked })}
+                />
+              </div>
+
+              <div>
+                <Button
+                  type="primary"
+                  disabled={effectiveBusy || !onSaveYoutubeOptions}
+                  onClick={() => void handleSaveYoutubeOptions()}
+                >
+                  Lưu cài đặt YouTube
+                </Button>
+              </div>
+            </section>
+          )}
+
           <section className="drawer-section" aria-label="Áp dụng lịch hàng loạt">
             <Typography.Text strong>Áp dụng lịch này cho nhiều kênh khác...</Typography.Text>
             <Select
@@ -438,7 +537,13 @@ export function ChannelScheduleDrawer({
               value={bulkChannelIds}
               options={otherEnabledChannels.map((item) => ({
                 value: item.id,
-                label: `${item.platform === 'facebook' ? 'Facebook' : 'Instagram'} · ${item.name}`
+                label: `${
+                  item.platform === 'facebook'
+                    ? 'Facebook'
+                    : item.platform === 'instagram'
+                      ? 'Instagram'
+                      : 'YouTube'
+                } · ${item.name}`
               }))}
               onChange={(values) => updateBulkDraft({ channelIds: values })}
             />

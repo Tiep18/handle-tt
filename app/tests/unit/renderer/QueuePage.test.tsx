@@ -41,6 +41,21 @@ function makeConnections(): MetaConnectionSummary[] {
       declinedScopes: [],
       connectedAt: '2026-12-10T01:00:00.000Z',
       updatedAt: '2026-12-10T01:00:00.000Z'
+    },
+    {
+      id: 'youtube:yt1',
+      provider: 'youtube',
+      externalAccountId: 'yt1',
+      name: 'Google Shorts Gamma',
+      appId: '',
+      configId: '',
+      graphVersion: 'v3',
+      status: 'active',
+      lastError: null,
+      grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+      declinedScopes: [],
+      connectedAt: '2026-12-10T01:00:00.000Z',
+      updatedAt: '2026-12-10T01:00:00.000Z'
     }
   ]
 }
@@ -73,6 +88,17 @@ function makeChannels(): Channel[] {
       enabled: true,
       linkedPageId: null,
       lastImportDir: null
+    },
+    {
+      id: 'youtube:UC123',
+      name: 'Kênh Shorts Gamma',
+      platform: 'youtube',
+      connectionId: 'youtube:yt1',
+      enabled: true,
+      linkedPageId: null,
+      lastImportDir: null,
+      youtubePrivacy: 'unlisted',
+      youtubeMadeForKids: false
     },
     {
       id: 'facebook:p_off',
@@ -108,6 +134,13 @@ function makeSchedules(): Record<string, ChannelSchedule> {
       paused: false,
       excludedDates: [],
       pausedRanges: []
+    },
+    'youtube:UC123': {
+      weekdays: [1, 3, 5],
+      times: ['18:00'],
+      paused: false,
+      excludedDates: [],
+      pausedRanges: []
     }
   }
 }
@@ -118,7 +151,10 @@ function makeQueue(): QueueItem[] {
       id: 101,
       channelId: 'facebook:p1',
       videoPath: 'C:/videos/alpha-1.mp4',
-      caption: 'Caption gốc 101',
+      title: 'Tiêu đề gốc 101',
+      description: 'Mô tả gốc 101',
+      tags: ['hoatuoi', 'deal'],
+      caption: 'Tiêu đề gốc 101\n\nMô tả gốc 101\n\n#hoatuoi #deal',
       comment: 'Comment gốc 101',
       scheduledAt: '2026-12-16T02:00:00.000Z',
       locked: false,
@@ -134,6 +170,9 @@ function makeQueue(): QueueItem[] {
       id: 102,
       channelId: 'facebook:p1',
       videoPath: 'C:/videos/alpha-locked.mp4',
+      title: '',
+      description: '',
+      tags: [],
       caption: 'Caption đặt tay 102',
       comment: '',
       scheduledAt: '2026-12-17T05:30:00.000Z',
@@ -150,6 +189,9 @@ function makeQueue(): QueueItem[] {
       id: 103,
       channelId: 'facebook:p2',
       videoPath: 'C:/videos/beta-retry.mp4',
+      title: '',
+      description: '',
+      tags: [],
       caption: 'Caption thử lại 103',
       comment: '',
       scheduledAt: '2026-12-18T02:00:00.000Z',
@@ -166,6 +208,9 @@ function makeQueue(): QueueItem[] {
       id: 104,
       channelId: 'facebook:p1',
       videoPath: 'C:/videos/alpha-review.mp4',
+      title: '',
+      description: '',
+      tags: [],
       caption: 'Bài lỗi cần kiểm tra 104',
       comment: '',
       scheduledAt: '2026-12-15T02:00:00.000Z',
@@ -209,6 +254,7 @@ function renderQueuePage(overrides: Partial<QueuePageProps> = {}): {
     schedulerEnabled: true,
     onImportForChannel: vi.fn(),
     onSaveChannelSchedule: vi.fn().mockResolvedValue(undefined),
+    onSaveYoutubeOptions: vi.fn().mockResolvedValue(undefined),
     onApplyScheduleBulk: vi.fn().mockResolvedValue(undefined),
     onUpdateScheduled: vi.fn().mockResolvedValue(undefined),
     onMoveScheduled: vi.fn().mockResolvedValue(undefined),
@@ -253,7 +299,7 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     expect(within(switcher).queryByText('Tài khoản Alpha')).not.toBeInTheDocument()
   })
 
-  it('opens QueueItemDrawer on clicking a scheduled row and calls onUpdateScheduled when saving edited caption and comment', async () => {
+  it('opens QueueItemDrawer on clicking a scheduled row and calls onUpdateScheduled when saving edited title, description, tags, and comment', async () => {
     const { props } = renderQueuePage()
 
     fireEvent.click(screen.getByText('alpha-1.mp4'))
@@ -261,17 +307,23 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('C:/videos/alpha-1.mp4')).toBeInTheDocument()
 
-    const captionInput = within(dialog).getByRole('textbox', { name: 'Caption' })
-    const commentInput = within(dialog).getByRole('textbox', { name: 'Bình luận' })
+    const titleInput = within(dialog).getByRole('textbox', { name: 'Tiêu đề' })
+    const descriptionInput = within(dialog).getByRole('textbox', { name: 'Mô tả' })
+    const tagsInput = within(dialog).getByRole('textbox', { name: 'Tag' })
+    const commentInput = within(dialog).getByRole('textbox', { name: 'Bình luận đầu tiên' })
 
-    fireEvent.change(captionInput, { target: { value: 'Caption đã sửa' } })
+    fireEvent.change(titleInput, { target: { value: 'Tiêu đề đã sửa' } })
+    fireEvent.change(descriptionInput, { target: { value: 'Mô tả đã sửa' } })
+    fireEvent.change(tagsInput, { target: { value: 'shorts, viral' } })
     fireEvent.change(commentInput, { target: { value: 'https://shop.vn/moi' } })
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu nội dung' }))
 
     await waitFor(() => {
       expect(props.onUpdateScheduled).toHaveBeenCalledWith(101, {
-        caption: 'Caption đã sửa',
+        title: 'Tiêu đề đã sửa',
+        description: 'Mô tả đã sửa',
+        tags: ['shorts', 'viral'],
         comment: 'https://shop.vn/moi'
       })
     })
@@ -283,6 +335,9 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     fireEvent.click(screen.getByText('alpha-locked.mp4'))
 
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('textbox', { name: 'Mô tả' })).toHaveValue(
+      'Caption đặt tay 102'
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Mở khóa về lịch tự động' }))
 
     await waitFor(() => {
@@ -444,18 +499,32 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     fireEvent.click(screen.getByText('alpha-1.mp4'))
     let dialog = await screen.findByRole('dialog')
 
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Caption' }), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tiêu đề' }), {
       target: { value: '   ' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Mô tả' }), {
+      target: { value: '   ' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tag' }), {
+      target: { value: '' }
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu nội dung' }))
     expect(
-      await within(dialog).findByText('Caption cần có nội dung và tối đa 2.200 ký tự.')
+      await within(dialog).findByText(
+        'Caption sau khi ghép cho Facebook/Instagram cần có nội dung và tối đa 2.200 ký tự.'
+      )
     ).toBeInTheDocument()
 
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Caption' }), {
-      target: { value: 'Caption nháp chưa lưu' }
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tiêu đề' }), {
+      target: { value: 'Tiêu đề nháp chưa lưu' }
     })
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Bình luận' }), {
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Mô tả' }), {
+      target: { value: 'Mô tả nháp chưa lưu' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tag' }), {
+      target: { value: 'nhap' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Bình luận đầu tiên' }), {
       target: { value: 'Comment nháp chưa lưu' }
     })
     fireEvent.change(within(dialog).getByLabelText(/Dời giờ đăng/i), {
@@ -470,13 +539,17 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     fireEvent.click(screen.getByText('alpha-1.mp4'))
     dialog = await screen.findByRole('dialog')
 
-    expect(within(dialog).getByRole('textbox', { name: 'Caption' })).toHaveValue('Caption gốc 101')
-    expect(within(dialog).getByRole('textbox', { name: 'Bình luận' })).toHaveValue(
+    expect(within(dialog).getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue('Tiêu đề gốc 101')
+    expect(within(dialog).getByRole('textbox', { name: 'Mô tả' })).toHaveValue('Mô tả gốc 101')
+    expect(within(dialog).getByRole('textbox', { name: 'Tag' })).toHaveValue('hoatuoi, deal')
+    expect(within(dialog).getByRole('textbox', { name: 'Bình luận đầu tiên' })).toHaveValue(
       'Comment gốc 101'
     )
     expect(within(dialog).getByLabelText(/Dời giờ đăng/i)).toHaveValue('2026-12-16T09:00')
     expect(
-      within(dialog).queryByText('Caption cần có nội dung và tối đa 2.200 ký tự.')
+      within(dialog).queryByText(
+        'Caption sau khi ghép cho Facebook/Instagram cần có nội dung và tối đa 2.200 ký tự.'
+      )
     ).not.toBeInTheDocument()
   })
 
@@ -569,5 +642,213 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
       within(dialog).queryByText('Nhập từ 1 đến 24 khung giờ dạng HH:mm, cách nhau bằng dấu phẩy.')
     ).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Áp dụng hàng loạt' })).toBeDisabled()
+  })
+
+  it('filters enabled channels by YT chip and displays title and description summary on YouTube queue rows', () => {
+    const queue: QueueItem[] = [
+      ...makeQueue(),
+      {
+        id: 201,
+        channelId: 'youtube:UC123',
+        videoPath: 'C:/videos/yt-short-1.mp4',
+        title: 'Mẹo bếp nhanh',
+        description: 'Hướng dẫn cắt hành không cay mắt',
+        tags: ['shorts', 'meovat'],
+        caption: 'Mẹo bếp nhanh\n\nHướng dẫn cắt hành không cay mắt\n\n#shorts #meovat',
+        comment: 'Link sản phẩm ở mô tả',
+        scheduledAt: '2026-12-19T11:00:00.000Z',
+        locked: false,
+        state: 'scheduled',
+        remotePostId: null,
+        remoteCommentId: null,
+        error: null,
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      }
+    ]
+    renderQueuePage({ queue })
+
+    const switcher = screen.getByLabelText('Danh sách kênh')
+    fireEvent.click(within(switcher).getByRole('button', { name: 'YT' }))
+
+    expect(within(switcher).getByText('Kênh Shorts Gamma')).toBeInTheDocument()
+    expect(within(switcher).queryByText('Page Hoa Alpha')).not.toBeInTheDocument()
+    expect(within(switcher).queryByText('IG Hoa Alpha')).not.toBeInTheDocument()
+
+    expect(screen.getByText('Mẹo bếp nhanh')).toBeInTheDocument()
+    expect(screen.getByText('Hướng dẫn cắt hành không cay mắt')).toBeInTheDocument()
+  })
+
+  it('QueueItemDrawer edits title, description, tags, comment, shows live Meta preview for FB/IG, and validates 100-char title for YouTube', async () => {
+    const queue: QueueItem[] = [
+      ...makeQueue(),
+      {
+        id: 202,
+        channelId: 'youtube:UC123',
+        videoPath: 'C:/videos/yt-short-2.mp4',
+        title: 'Short YT ban đầu',
+        description: 'Mô tả YT ban đầu',
+        tags: ['shorts', 'tinhte'],
+        caption: 'Short YT ban đầu\n\nMô tả YT ban đầu\n\n#shorts #tinhte',
+        comment: 'Comment YT',
+        scheduledAt: '2026-12-19T11:00:00.000Z',
+        locked: false,
+        state: 'scheduled',
+        remotePostId: null,
+        remoteCommentId: null,
+        error: null,
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      }
+    ]
+    const { props } = renderQueuePage({ queue })
+
+    fireEvent.click(screen.getByText('alpha-1.mp4'))
+    let dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/\/ 2\.200/)).toBeInTheDocument()
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tag' }), {
+      target: { value: 'hoatuoi, #tet2027' }
+    })
+    expect(within(dialog).getByText(/#tet2027/)).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByText('yt-short-2.mp4'))
+    dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/\/ 100/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/\/ 500/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/\/ 5\.000/)).toBeInTheDocument()
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tiêu đề' }), {
+      target: { value: 'a'.repeat(101) }
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu nội dung' }))
+    expect(
+      await within(dialog).findByText('Tiêu đề YouTube Shorts cần từ 1 đến 100 ký tự.')
+    ).toBeInTheDocument()
+    expect(props.onUpdateScheduled).not.toHaveBeenCalled()
+
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tiêu đề' }), {
+      target: { value: 'Tiêu đề YT hợp lệ' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Mô tả' }), {
+      target: { value: 'Mô tả YT mới' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Tag' }), {
+      target: { value: 'shorts, review hay' }
+    })
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Bình luận đầu tiên' }), {
+      target: { value: 'Ghim bình luận YT' }
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu nội dung' }))
+
+    await waitFor(() => {
+      expect(props.onUpdateScheduled).toHaveBeenCalledWith(202, {
+        title: 'Tiêu đề YT hợp lệ',
+        description: 'Mô tả YT mới',
+        tags: ['shorts', 'review hay'],
+        comment: 'Ghim bình luận YT'
+      })
+    })
+  })
+
+  it('QueueItemDrawer shows requeue button on YouTube review item without remotePostId and hides Instagram session resume button', async () => {
+    const queue: QueueItem[] = [
+      ...makeQueue(),
+      {
+        id: 203,
+        channelId: 'youtube:UC123',
+        videoPath: 'C:/videos/yt-review.mp4',
+        title: 'Video YT lỗi',
+        description: 'Đang chờ kiểm tra',
+        tags: ['shorts'],
+        caption: 'Video YT lỗi\n\nĐang chờ kiểm tra\n\n#shorts',
+        comment: '',
+        scheduledAt: '2026-12-15T08:00:00.000Z',
+        locked: false,
+        state: 'review',
+        remotePostId: null,
+        remoteCommentId: null,
+        error: 'Upload timeout https://rupload.facebook.com/ig-api-upload/v26.0/112233',
+        retryCount: 3,
+        nextRetryAt: null,
+        retryStage: null
+      }
+    ]
+    const { props } = renderQueuePage({ queue })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Cần xử lý/i }))
+    fireEvent.click(await screen.findByText('yt-review.mp4'))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(
+      within(dialog).queryByRole('button', { name: 'Kiểm tra phiên Instagram' })
+    ).not.toBeInTheDocument()
+    const requeueButton = within(dialog).getByRole('button', { name: 'Xếp lại lịch' })
+    expect(requeueButton).toBeInTheDocument()
+
+    fireEvent.click(requeueButton)
+    await waitFor(() => {
+      expect(props.onRequeueReview).toHaveBeenCalledWith(203)
+    })
+  })
+
+  it('ChannelScheduleDrawer shows YouTube privacy and madeForKids controls only for YouTube channels, calls onSaveYoutubeOptions, and resets unsaved YouTube edits on close', async () => {
+    const { props } = renderQueuePage({ initialChannelId: 'facebook:p1' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch & Ngày nghỉ' }))
+    let dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText('Cài đặt đăng YouTube')).not.toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    const switcher = screen.getByLabelText('Danh sách kênh')
+    fireEvent.click(within(switcher).getByText('Kênh Shorts Gamma'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch & Ngày nghỉ' }))
+    dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Cài đặt đăng YouTube')).toBeInTheDocument()
+
+    const privacySelect = within(dialog).getByRole('combobox', {
+      name: 'Quyền riêng tư mặc định'
+    })
+    fireEvent.mouseDown(privacySelect)
+    fireEvent.click(await screen.findByText('Riêng tư'))
+
+    const kidsSwitch = within(dialog).getByRole('switch', { name: 'Nội dung dành cho trẻ em' })
+    fireEvent.click(kidsSwitch)
+    expect(kidsSwitch).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch & Ngày nghỉ' }))
+    dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Không công khai')).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('switch', { name: 'Nội dung dành cho trẻ em' })
+    ).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.mouseDown(within(dialog).getByRole('combobox', { name: 'Quyền riêng tư mặc định' }))
+    fireEvent.click(await screen.findByText('Công khai'))
+    fireEvent.click(within(dialog).getByRole('switch', { name: 'Nội dung dành cho trẻ em' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lưu cài đặt YouTube' }))
+
+    await waitFor(() => {
+      expect(props.onSaveYoutubeOptions).toHaveBeenCalledWith('youtube:UC123', {
+        privacyStatus: 'public',
+        madeForKids: true
+      })
+    })
   })
 })

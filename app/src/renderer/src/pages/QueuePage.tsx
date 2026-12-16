@@ -5,8 +5,10 @@ import type {
   AuditEvent,
   Channel,
   ChannelSchedule,
-  MetaConnectionSummary,
-  QueueItem
+  PlatformConnectionSummary,
+  QueueItem,
+  UpdateScheduledInput,
+  YouTubePrivacyStatus
 } from '../../../shared/importTypes'
 import { ChannelScheduleDrawer } from '../components/ChannelScheduleDrawer'
 import { PlatformBadge } from '../components/PlatformBadge'
@@ -21,10 +23,10 @@ import {
 } from '../styles/theme'
 
 export type QueueStatusTab = 'waiting' | 'issues' | 'completed' | 'cancelled'
-export type QueueQuickFilter = 'all' | 'facebook' | 'instagram' | 'issues'
+export type QueueQuickFilter = 'all' | 'facebook' | 'instagram' | 'youtube' | 'issues'
 
 export interface QueuePageProps {
-  connections: MetaConnectionSummary[]
+  connections: PlatformConnectionSummary[]
   channels: Channel[]
   queue: QueueItem[]
   channelSchedules: Record<string, ChannelSchedule>
@@ -39,12 +41,16 @@ export interface QueuePageProps {
   onStatusTabChange?: (tab: QueueStatusTab) => void
   onImportForChannel: (channelId?: string) => void
   onSaveChannelSchedule: (channelId: string, settings: ChannelSchedule) => Promise<void>
+  onSaveYoutubeOptions?: (
+    channelId: string,
+    options: { privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }
+  ) => Promise<void>
   onApplyScheduleBulk: (input: {
     settings: ChannelSchedule
     channelIds: string[]
     includePaused?: boolean
   }) => Promise<void>
-  onUpdateScheduled: (id: number, input: { caption: string; comment: string }) => Promise<void>
+  onUpdateScheduled: (id: number, input: UpdateScheduledInput) => Promise<void>
   onMoveScheduled: (id: number, scheduledAt: string) => Promise<void>
   onUnlockScheduled: (id: number) => Promise<void>
   onCancelScheduled: (id: number) => Promise<void>
@@ -66,6 +72,7 @@ const QUICK_FILTERS: Array<{ key: QueueQuickFilter; label: string }> = [
   { key: 'all', label: 'Tất cả' },
   { key: 'facebook', label: 'FB' },
   { key: 'instagram', label: 'IG' },
+  { key: 'youtube', label: 'YT' },
   { key: 'issues', label: 'Có lỗi' }
 ]
 
@@ -100,6 +107,7 @@ export function QueuePage({
   onStatusTabChange,
   onImportForChannel,
   onSaveChannelSchedule,
+  onSaveYoutubeOptions,
   onApplyScheduleBulk,
   onUpdateScheduled,
   onMoveScheduled,
@@ -161,6 +169,7 @@ export function QueuePage({
     }
     if (quickFilter === 'facebook') return channel.platform === 'facebook'
     if (quickFilter === 'instagram') return channel.platform === 'instagram'
+    if (quickFilter === 'youtube') return channel.platform === 'youtube'
     if (quickFilter === 'issues') {
       const connection = channel.connectionId ? connectionById.get(channel.connectionId) : undefined
       const hasChannelIssues = (issueCountByChannel.get(channel.id) ?? 0) > 0
@@ -264,9 +273,30 @@ export function QueuePage({
       render: (value: string) => value.split(/[\\/]/).at(-1) ?? value
     },
     {
-      title: 'Caption',
-      dataIndex: 'caption',
-      ellipsis: true
+      title: 'Nội dung',
+      key: 'content',
+      ellipsis: true,
+      render: (_, item) => {
+        const title = item.title?.trim() ?? ''
+        const description = item.description?.trim() ?? ''
+        if (!title && !description) {
+          return item.caption
+        }
+        return (
+          <Space orientation="vertical" size={0} style={{ width: '100%' }}>
+            {title && (
+              <Typography.Text strong ellipsis>
+                {title}
+              </Typography.Text>
+            )}
+            {description && (
+              <Typography.Text type={title ? 'secondary' : undefined} ellipsis>
+                {description}
+              </Typography.Text>
+            )}
+          </Space>
+        )
+      }
     },
     {
       title: 'Trạng thái',
@@ -326,7 +356,13 @@ export function QueuePage({
         <div className="channel-switcher-item-main">
           <PlatformBadge
             platform={channel.platform}
-            label={channel.platform === 'facebook' ? 'FB' : 'IG'}
+            label={
+              channel.platform === 'facebook'
+                ? 'FB'
+                : channel.platform === 'instagram'
+                  ? 'IG'
+                  : 'YT'
+            }
           />
           <span className="channel-switcher-name" title={channel.name}>
             {displayName}
@@ -376,7 +412,7 @@ export function QueuePage({
           <Input
             allowClear
             aria-label="Tìm kiếm kênh"
-            placeholder="Tìm tên Page / IG..."
+            placeholder="Tìm tên Page / IG / YT..."
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -565,6 +601,7 @@ export function QueuePage({
         busy={busy}
         onClose={() => setScheduleDrawerOpen(false)}
         onSaveSchedule={onSaveChannelSchedule}
+        onSaveYoutubeOptions={onSaveYoutubeOptions}
         onApplyBulk={onApplyScheduleBulk}
       />
     </div>
