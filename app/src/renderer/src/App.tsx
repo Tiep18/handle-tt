@@ -332,6 +332,61 @@ function App(): React.JSX.Element {
               await window.api.requeueReview(id)
               await refreshState(false)
             }}
+            onCancelBulk={async (ids) => {
+              const result = await window.api.cancelBulk(ids)
+              await refreshState(false)
+              setError('')
+              if (result.cancelledIds.length > 0) {
+                setNotice(
+                  result.skippedCount > 0
+                    ? `Đã hủy ${result.cancelledIds.length} mục (bỏ qua ${result.skippedCount} mục đang chạy hoặc không thể hủy).`
+                    : `Đã hủy ${result.cancelledIds.length} mục trong hàng đợi.`
+                )
+              } else if (result.skippedCount > 0) {
+                setNotice(
+                  'Không có mục nào được hủy vì các mục đã chọn đang chạy hoặc đã kết thúc.'
+                )
+              }
+              return result
+            }}
+            onRequeueReviewBulk={async (ids) => {
+              const result = await window.api.requeueReviewBulk(ids)
+              await refreshState(false)
+              setError('')
+              if (result.requeuedIds.length > 0) {
+                setNotice(
+                  result.skippedCount > 0
+                    ? `Đã xếp lại lịch ${result.requeuedIds.length} bài (bỏ qua ${result.skippedCount} bài đã có ID trên nền tảng hoặc không hợp lệ).`
+                    : `Đã xếp lại lịch ${result.requeuedIds.length} bài vào khung giờ rảnh tiếp theo.`
+                )
+              } else if (result.skippedCount > 0) {
+                setNotice(
+                  'Không có bài nào được xếp lại lịch vì các bài đã chọn đã có ID trên nền tảng hoặc không thuộc trạng thái cần kiểm tra.'
+                )
+              }
+              return result
+            }}
+            onReorderItem={async (id, direction) => {
+              await window.api.reorderChannelItem(id, direction)
+              await refreshState(false)
+              setError('')
+              setNotice(
+                direction === 'up'
+                  ? 'Đã đưa bài lên khung giờ đăng sớm hơn.'
+                  : 'Đã đưa bài xuống khung giờ đăng muộn hơn.'
+              )
+            }}
+            onShuffleChannel={async (channelId) => {
+              const count = await window.api.shuffleChannelQueue(channelId)
+              await refreshState(false)
+              setError('')
+              setNotice(
+                count > 0
+                  ? `Đã trộn thứ tự ${count} bài chờ đăng (giữ nguyên các bài Đặt tay).`
+                  : 'Cần ít nhất 2 bài chờ đăng chưa khóa để trộn thứ tự.'
+              )
+              return count
+            }}
             onLoadItemAuditEvents={loadItemAuditEvents}
           />
         )}

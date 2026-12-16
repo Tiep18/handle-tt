@@ -1,8 +1,22 @@
-import { Alert, Button, Card, Input, Space, Switch, Table, Tabs, Tag, Typography } from 'antd'
-import type { TableColumnsType } from 'antd'
+import {
+  Alert,
+  Button,
+  Card,
+  Input,
+  Popconfirm,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Typography
+} from 'antd'
+import type { TableColumnsType, TableProps } from 'antd'
 import { useState } from 'react'
 import type {
   AuditEvent,
+  BulkCancelResult,
+  BulkRequeueResult,
   Channel,
   ChannelSchedule,
   PlatformConnectionSummary,
@@ -57,6 +71,10 @@ export interface QueuePageProps {
   onRetryComment: (id: number) => Promise<void>
   onResumeInstagram: (id: number) => Promise<string | void>
   onRequeueReview: (id: number) => Promise<void>
+  onCancelBulk?: (ids: number[]) => Promise<BulkCancelResult | void>
+  onRequeueReviewBulk?: (ids: number[]) => Promise<BulkRequeueResult | void>
+  onReorderItem?: (id: number, direction: 'up' | 'down') => Promise<void>
+  onShuffleChannel?: (channelId: string) => Promise<number | void>
   onLoadItemAuditEvents?: (queueItemId: number) => Promise<AuditEvent[]>
 }
 
@@ -75,6 +93,42 @@ const QUICK_FILTERS: Array<{ key: QueueQuickFilter; label: string }> = [
   { key: 'youtube', label: 'YT' },
   { key: 'issues', label: 'Có lỗi' }
 ]
+
+const IN_FLIGHT_STATES: ReadonlySet<QueueItem['state']> = new Set([
+  'publishing',
+  'comment_pending',
+  'commenting'
+])
+
+function isRowSelectable(item: QueueItem, tab: QueueStatusTab): boolean {
+  if (tab === 'waiting') return !IN_FLIGHT_STATES.has(item.state)
+  if (tab === 'issues') return true
+  return false
+}
+
+function formatBulkIssuesGuidance(
+  selectedItems: QueueItem[],
+  requeueEligibleCount: number
+): string {
+  const remoteIdCount = selectedItems.filter(
+    (item) => item.state === 'review' && item.remotePostId !== null
+  ).length
+  const commentIssueCount = selectedItems.filter((item) => item.state !== 'review').length
+
+  if (remoteIdCount > 0 && requeueEligibleCount > 0) {
+    return `Chỉ xếp lại ${requeueEligibleCount} bài chưa có ID trên nền tảng; bỏ qua ${remoteIdCount} bài đã có ID trên nền tảng để tránh đăng trùng.`
+  }
+  if (remoteIdCount > 0 && requeueEligibleCount === 0) {
+    return 'Các bài đã chọn đã có ID trên nền tảng (hoặc lỗi bình luận) nên không thể xếp lại lịch tự động để tránh đăng trùng.'
+  }
+  if (requeueEligibleCount > 0 && commentIssueCount > 0) {
+    return `Chỉ xếp lại ${requeueEligibleCount} bài chưa có ID trên nền tảng; bỏ qua ${commentIssueCount} bài lỗi bình luận.`
+  }
+  if (requeueEligibleCount > 0) {
+    return `Sẽ xếp lại ${requeueEligibleCount} bài chưa có ID trên nền tảng vào các khung giờ rảnh tiếp theo.`
+  }
+  return 'Chỉ xếp lại được bài cần kiểm tra chưa có ID trên nền tảng.'
+}
 
 function computeDepletionIso(items: QueueItem[]): string | null {
   let maxMs = -Infinity
@@ -116,6 +170,10 @@ export function QueuePage({
   onRetryComment,
   onResumeInstagram,
   onRequeueReview,
+  onCancelBulk,
+  onRequeueReviewBulk,
+  onReorderItem,
+  onShuffleChannel,
   onLoadItemAuditEvents
 }: QueuePageProps): React.JSX.Element {
   const [internalChannelId, setInternalChannelId] = useState<string | null>(initialChannelId)
@@ -124,18 +182,26 @@ export function QueuePage({
   const [quickFilter, setQuickFilter] = useState<QueueQuickFilter>('all')
   const [drawerItemId, setDrawerItemId] = useState<number | null>(null)
   const [scheduleDrawerOpen, setScheduleDrawerOpen] = useState(false)
+  const [selectionState, setSelectionState] = useState<{ scopeKey: string; ids: number[] }>({
+    scopeKey: '',
+    ids: []
+  })
+  const [submittingAction, setSubmittingAction] = useState(false)
   const [pageError, setPageError] = useState('')
 
   const activeChannelId =
     controlledChannelId !== undefined ? controlledChannelId : internalChannelId
   const activeTab = controlledStatusTab !== undefined ? controlledStatusTab : internalTab
+  const effectiveBusy = busy || submittingAction
 
   function selectChannel(nextId: string | null): void {
+    setSelectionState({ scopeKey: '', ids: [] })
     if (controlledChannelId === undefined) setInternalChannelId(nextId)
     onSelectChannel?.(nextId)
   }
 
   function changeStatusTab(nextTab: QueueStatusTab): void {
+    setSelectionState({ scopeKey: '', ids: [] })
     if (controlledStatusTab === undefined) setInternalTab(nextTab)
     onStatusTabChange?.(nextTab)
   }
@@ -218,6 +284,34 @@ export function QueuePage({
           ? completedItems
           : cancelledItems
 
+  const selectionEnabled = activeTab === 'waiting' || activeTab === 'issues'
+  const scopeKey = `${selectedChannel?.id ?? '__all__'}\0${activeTab}`
+  const selectableIdSet = new Set(
+    displayedItems.filter((item) => isRowSelectable(item, activeTab)).map((item) => item.id)
+  )
+  const activeSelectedIds = (selectionState.scopeKey === scopeKey ? selectionState.ids : []).filter(
+    (id) => selectableIdSet.has(id)
+  )
+  const selectedIdSet = new Set(activeSelectedIds)
+  const selectedItems = displayedItems.filter((item) => selectedIdSet.has(item.id))
+  const requeueEligibleItems =
+    activeTab === 'issues'
+      ? selectedItems.filter((item) => item.state === 'review' && item.remotePostId === null)
+      : []
+
+  const isSingleChannelWaiting = selectedChannel !== null && activeTab === 'waiting'
+  const unlockedScheduledItems = isSingleChannelWaiting
+    ? [...waitingItems]
+        .filter((item) => item.state === 'scheduled' && !item.locked)
+        .sort(
+          (a, b) =>
+            (Date.parse(a.scheduledAt) || 0) - (Date.parse(b.scheduledAt) || 0) ||
+            a.scheduledAt.localeCompare(b.scheduledAt) ||
+            a.id - b.id
+        )
+    : []
+  const unlockedIndexById = new Map(unlockedScheduledItems.map((item, idx) => [item.id, idx]))
+
   const depletionIso = computeDepletionIso(scopedQueue)
   const drawerItem =
     drawerItemId !== null ? (queue.find((item) => item.id === drawerItemId) ?? null) : null
@@ -226,14 +320,29 @@ export function QueuePage({
     ? (connectionById.get(drawerChannel.connectionId)?.name ?? null)
     : null
 
-  async function handleToggleChannelPause(checked: boolean): Promise<void> {
-    if (!selectedChannel || !selectedSchedule) return
+  async function runQueueAction(
+    action: () => Promise<void>,
+    clearSelection = false
+  ): Promise<void> {
     setPageError('')
+    setSubmittingAction(true)
     try {
-      await onSaveChannelSchedule(selectedChannel.id, { ...selectedSchedule, paused: checked })
+      await action()
+      if (clearSelection) {
+        setSelectionState({ scopeKey: '', ids: [] })
+      }
     } catch (reason) {
       setPageError(formatIpcError(reason))
+    } finally {
+      setSubmittingAction(false)
     }
+  }
+
+  async function handleToggleChannelPause(checked: boolean): Promise<void> {
+    if (!selectedChannel || !selectedSchedule) return
+    await runQueueAction(() =>
+      onSaveChannelSchedule(selectedChannel.id, { ...selectedSchedule, paused: checked })
+    )
   }
 
   const columns: TableColumnsType<QueueItem> = [
@@ -341,20 +450,71 @@ export function QueuePage({
     {
       title: 'Thao tác',
       key: 'actions',
-      width: 82,
-      render: (_, item) => (
-        <Button
-          size="small"
-          onClick={(event) => {
-            event.stopPropagation()
-            setDrawerItemId(item.id)
-          }}
-        >
-          Chi tiết
-        </Button>
-      )
+      width: isSingleChannelWaiting ? 140 : 82,
+      render: (_, item) => {
+        const unlockedIndex = unlockedIndexById.get(item.id)
+        const showReorder = isSingleChannelWaiting && unlockedIndex !== undefined
+        return (
+          <Space size={4}>
+            {showReorder && (
+              <>
+                <Button
+                  size="small"
+                  aria-label="Lên"
+                  title="Đưa lên lịch sớm hơn"
+                  disabled={effectiveBusy || unlockedIndex === 0}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (!onReorderItem) return
+                    void runQueueAction(() => onReorderItem(item.id, 'up'))
+                  }}
+                >
+                  ↑
+                </Button>
+                <Button
+                  size="small"
+                  aria-label="Xuống"
+                  title="Đưa xuống lịch muộn hơn"
+                  disabled={effectiveBusy || unlockedIndex === unlockedScheduledItems.length - 1}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (!onReorderItem) return
+                    void runQueueAction(() => onReorderItem(item.id, 'down'))
+                  }}
+                >
+                  ↓
+                </Button>
+              </>
+            )}
+            <Button
+              size="small"
+              onClick={(event) => {
+                event.stopPropagation()
+                setDrawerItemId(item.id)
+              }}
+            >
+              Chi tiết
+            </Button>
+          </Space>
+        )
+      }
     }
   ]
+
+  const rowSelection: TableProps<QueueItem>['rowSelection'] = selectionEnabled
+    ? {
+        selectedRowKeys: activeSelectedIds,
+        onChange: (selectedKeys) => {
+          const nextIds = selectedKeys
+            .map((key) => Number(key))
+            .filter((id) => selectableIdSet.has(id))
+          setSelectionState({ scopeKey, ids: nextIds })
+        },
+        getCheckboxProps: (record) => ({
+          disabled: effectiveBusy || !isRowSelectable(record, activeTab)
+        })
+      }
+    : undefined
 
   function renderChannelButton(channel: Channel): React.JSX.Element {
     const waitingCount = waitingCountByChannel.get(channel.id) ?? 0
@@ -539,19 +699,38 @@ export function QueuePage({
                     <Switch
                       aria-label="Tạm dừng kênh"
                       checked={Boolean(selectedSchedule?.paused)}
-                      disabled={busy}
+                      disabled={effectiveBusy}
                       onChange={(checked) => void handleToggleChannelPause(checked)}
                     />
                     <Typography.Text>Tạm dừng kênh</Typography.Text>
                   </Space>
-                  <Button disabled={busy} onClick={() => setScheduleDrawerOpen(true)}>
+                  {isSingleChannelWaiting && (
+                    <Popconfirm
+                      title="Trộn ngẫu nhiên thứ tự các bài chờ đăng?"
+                      description="Chỉ hoán đổi giờ giữa các bài chưa khóa; các bài Đặt tay được giữ nguyên."
+                      okText="Trộn thứ tự"
+                      cancelText="Quay lại"
+                      disabled={effectiveBusy || unlockedScheduledItems.length < 2}
+                      onConfirm={() => {
+                        if (!onShuffleChannel) return
+                        return runQueueAction(async () => {
+                          await onShuffleChannel(selectedChannel.id)
+                        })
+                      }}
+                    >
+                      <Button disabled={effectiveBusy || unlockedScheduledItems.length < 2}>
+                        Trộn thứ tự
+                      </Button>
+                    </Popconfirm>
+                  )}
+                  <Button disabled={effectiveBusy} onClick={() => setScheduleDrawerOpen(true)}>
                     Lịch & Ngày nghỉ
                   </Button>
                 </>
               )}
               <Button
                 type="primary"
-                disabled={busy}
+                disabled={effectiveBusy}
                 onClick={() => onImportForChannel(selectedChannel?.id)}
               >
                 {selectedChannel ? '+ Nhập Excel cho kênh này' : '+ Nhập Excel'}
@@ -582,13 +761,71 @@ export function QueuePage({
             ]}
           />
 
+          {selectionEnabled && activeSelectedIds.length > 0 && (
+            <div className="queue-bulk-bar" role="region" aria-label="Thao tác hàng loạt">
+              <div className="queue-bulk-bar-info">
+                <Typography.Text strong className="tabular-nums">
+                  {`Đã chọn ${activeSelectedIds.length} mục`}
+                </Typography.Text>
+                {activeTab === 'issues' && (
+                  <Typography.Text type="secondary" className="queue-bulk-bar-hint">
+                    {formatBulkIssuesGuidance(selectedItems, requeueEligibleItems.length)}
+                  </Typography.Text>
+                )}
+              </div>
+              <Space wrap size="small" className="queue-bulk-bar-actions">
+                {activeTab === 'issues' && (
+                  <Button
+                    size="small"
+                    type="primary"
+                    disabled={effectiveBusy || requeueEligibleItems.length === 0}
+                    onClick={() => {
+                      if (!onRequeueReviewBulk) return
+                      void runQueueAction(async () => {
+                        await onRequeueReviewBulk(activeSelectedIds)
+                      }, true)
+                    }}
+                  >
+                    Xếp lại lịch đã chọn
+                  </Button>
+                )}
+                <Popconfirm
+                  title={`Hủy ${activeSelectedIds.length} mục đã chọn?`}
+                  description="Chỉ hủy các bài đang chờ hoặc cần xử lý; các bài đang đăng sẽ được giữ nguyên."
+                  okText="Xác nhận hủy"
+                  cancelText="Quay lại"
+                  okButtonProps={{ danger: true }}
+                  disabled={effectiveBusy}
+                  onConfirm={() => {
+                    if (!onCancelBulk) return
+                    return runQueueAction(async () => {
+                      await onCancelBulk(activeSelectedIds)
+                    }, true)
+                  }}
+                >
+                  <Button danger size="small" disabled={effectiveBusy}>
+                    Hủy đã chọn
+                  </Button>
+                </Popconfirm>
+                <Button
+                  size="small"
+                  disabled={effectiveBusy}
+                  onClick={() => setSelectionState({ scopeKey: '', ids: [] })}
+                >
+                  Bỏ chọn
+                </Button>
+              </Space>
+            </div>
+          )}
+
           <Table<QueueItem>
             size="small"
             tableLayout="fixed"
             rowKey="id"
             dataSource={displayedItems}
             columns={columns}
-            scroll={{ x: selectedChannel ? 640 : 760 }}
+            rowSelection={rowSelection}
+            scroll={{ x: selectedChannel ? 680 : 790 }}
             pagination={{ pageSize: 10, showSizeChanger: false }}
             locale={{ emptyText: 'Chưa có bài nào trong mục này.' }}
             onRow={(record) => ({

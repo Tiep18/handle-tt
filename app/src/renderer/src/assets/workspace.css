@@ -669,6 +669,34 @@ body {
   align-items: center;
 }
 
+.queue-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #cfe0db;
+  background: #eef4f2;
+}
+
+.queue-bulk-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.queue-bulk-bar-hint {
+  font-size: 12.5px;
+}
+
+.queue-bulk-bar-actions {
+  flex-shrink: 0;
+}
+
 /* Slide-over Drawers */
 .drawer-stack {
   display: grid;

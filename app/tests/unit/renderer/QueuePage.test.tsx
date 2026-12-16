@@ -263,6 +263,10 @@ function renderQueuePage(overrides: Partial<QueuePageProps> = {}): {
     onRetryComment: vi.fn().mockResolvedValue(undefined),
     onResumeInstagram: vi.fn().mockResolvedValue('Đã kiểm tra'),
     onRequeueReview: vi.fn().mockResolvedValue(undefined),
+    onCancelBulk: vi.fn().mockResolvedValue({ cancelledIds: [], skippedCount: 0 }),
+    onRequeueReviewBulk: vi.fn().mockResolvedValue({ requeuedIds: [], skippedCount: 0 }),
+    onReorderItem: vi.fn().mockResolvedValue(undefined),
+    onShuffleChannel: vi.fn().mockResolvedValue(0),
     ...overrides
   }
 
@@ -890,7 +894,7 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     const table = container.querySelector('.ant-table-content table') as HTMLElement | null
     expect(table).not.toBeNull()
     expect(table!.style.tableLayout).toBe('fixed')
-    expect(table!.style.width).toBe('760px')
+    expect(table!.style.width).toBe('790px')
     expect(table!.style.minWidth).toBe('100%')
 
     const videoSpan = screen.getByText(longFilename)
@@ -902,6 +906,320 @@ describe('QueuePage, QueueItemDrawer, and ChannelScheduleDrawer', () => {
     const singleChannelTable = container.querySelector(
       '.ant-table-content table'
     ) as HTMLElement | null
-    expect(singleChannelTable!.style.width).toBe('640px')
+    expect(singleChannelTable!.style.width).toBe('680px')
+  })
+
+  it('supports bulk selection and cancel on Chờ đăng while disabling checkboxes for in-flight items and resetting on tab/channel switch', async () => {
+    const queue: QueueItem[] = [
+      ...makeQueue(),
+      {
+        id: 108,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-publishing.mp4',
+        caption: 'Đang đăng 108',
+        comment: '',
+        scheduledAt: '2026-12-16T03:00:00.000Z',
+        locked: false,
+        state: 'publishing',
+        remotePostId: null,
+        remoteCommentId: null,
+        error: null,
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      },
+      {
+        id: 109,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-comment-pending.mp4',
+        caption: 'Chờ bình luận 109',
+        comment: '',
+        scheduledAt: '2026-12-16T04:00:00.000Z',
+        locked: false,
+        state: 'comment_pending',
+        remotePostId: 'fb-109',
+        remoteCommentId: null,
+        error: null,
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      },
+      {
+        id: 110,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-commenting.mp4',
+        caption: 'Đang bình luận 110',
+        comment: '',
+        scheduledAt: '2026-12-16T05:00:00.000Z',
+        locked: false,
+        state: 'commenting',
+        remotePostId: 'fb-110',
+        remoteCommentId: null,
+        error: null,
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      },
+      {
+        id: 111,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-completed.mp4',
+        caption: 'Hoàn tất 111',
+        comment: '',
+        scheduledAt: '2026-12-14T02:00:00.000Z',
+        locked: false,
+        state: 'completed',
+        remotePostId: 'fb-111',
+        remoteCommentId: null,
+        error: null,
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      }
+    ]
+    const onCancelBulk = vi.fn().mockResolvedValue({ cancelledIds: [101, 103], skippedCount: 0 })
+    const { props } = renderQueuePage({ queue, onCancelBulk })
+
+    const rowFor = (filename: string): HTMLElement =>
+      screen.getByText(filename).closest('tr') as HTMLElement
+    const checkboxFor = (filename: string): HTMLInputElement =>
+      rowFor(filename).querySelector('input[type="checkbox"]') as HTMLInputElement
+
+    expect(checkboxFor('alpha-1.mp4')).toBeEnabled()
+    expect(checkboxFor('alpha-locked.mp4')).toBeEnabled()
+    expect(checkboxFor('beta-retry.mp4')).toBeEnabled()
+    expect(checkboxFor('alpha-publishing.mp4')).toBeDisabled()
+    expect(checkboxFor('alpha-comment-pending.mp4')).toBeDisabled()
+    expect(checkboxFor('alpha-commenting.mp4')).toBeDisabled()
+
+    fireEvent.click(checkboxFor('alpha-1.mp4'))
+    fireEvent.click(checkboxFor('beta-retry.mp4'))
+    expect(screen.getByText('Đã chọn 2 mục')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Bỏ chọn').closest('button') as HTMLElement)
+    expect(screen.queryByText(/Đã chọn/)).not.toBeInTheDocument()
+
+    fireEvent.click(checkboxFor('alpha-1.mp4'))
+    fireEvent.click(checkboxFor('beta-retry.mp4'))
+    expect(screen.getByText('Đã chọn 2 mục')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText(/Hoàn tất \(/))
+    expect(screen.queryByText(/Đã chọn/)).not.toBeInTheDocument()
+    expect(rowFor('alpha-completed.mp4').querySelector('input[type="checkbox"]')).toBeNull()
+
+    fireEvent.click(screen.getByText(/Chờ đăng \(/))
+    expect(screen.queryByText(/Đã chọn/)).not.toBeInTheDocument()
+
+    fireEvent.click(checkboxFor('alpha-1.mp4'))
+    fireEvent.click(checkboxFor('beta-retry.mp4'))
+    expect(screen.getByText('Đã chọn 2 mục')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Hủy đã chọn').closest('button') as HTMLElement)
+    const confirmButton = (await screen.findByText('Xác nhận hủy')).closest('button') as HTMLElement
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => {
+      expect(props.onCancelBulk).toHaveBeenCalledWith([101, 103])
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(/Đã chọn/)).not.toBeInTheDocument()
+    })
+  })
+
+  it('supports bulk requeue and cancel on Cần xử lý with remotePostId guidance', async () => {
+    const queue: QueueItem[] = [
+      ...makeQueue(),
+      {
+        id: 105,
+        channelId: 'instagram:ig1',
+        videoPath: 'C:/videos/ig-comment-fail.mp4',
+        caption: 'IG Comment Fail',
+        comment: 'https://shop.vn/ig',
+        scheduledAt: '2026-12-15T05:00:00.000Z',
+        locked: false,
+        state: 'comment_failed',
+        remotePostId: 'ig-media-1',
+        remoteCommentId: null,
+        error: 'Comment failed',
+        retryCount: 3,
+        nextRetryAt: null,
+        retryStage: null
+      },
+      {
+        id: 107,
+        channelId: 'instagram:ig1',
+        videoPath: 'C:/videos/ig-already-created.mp4',
+        caption: 'IG Review Has Remote ID',
+        comment: '',
+        scheduledAt: '2026-12-15T07:00:00.000Z',
+        locked: false,
+        state: 'review',
+        remotePostId: 'ig-media-777',
+        remoteCommentId: null,
+        error: 'Timeout sau khi tạo',
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      }
+    ]
+    const onRequeueReviewBulk = vi.fn().mockResolvedValue({ requeuedIds: [104], skippedCount: 1 })
+    const onCancelBulk = vi.fn().mockResolvedValue({ cancelledIds: [105], skippedCount: 0 })
+    const { props } = renderQueuePage({ queue, onRequeueReviewBulk, onCancelBulk })
+
+    fireEvent.click(screen.getByText(/Cần xử lý \(/))
+
+    const checkboxFor = (filename: string): HTMLInputElement =>
+      (screen.getByText(filename).closest('tr') as HTMLElement).querySelector(
+        'input[type="checkbox"]'
+      ) as HTMLInputElement
+    const requeueBtn = (): HTMLElement =>
+      screen.getByText('Xếp lại lịch đã chọn').closest('button') as HTMLElement
+    const cancelBulkBtn = (): HTMLElement =>
+      screen.getByText('Hủy đã chọn').closest('button') as HTMLElement
+
+    fireEvent.click(checkboxFor('ig-already-created.mp4'))
+    expect(screen.getByText('Đã chọn 1 mục')).toBeInTheDocument()
+    expect(requeueBtn()).toBeDisabled()
+    expect(cancelBulkBtn()).toBeEnabled()
+    expect(screen.getByText(/đã có ID trên nền tảng/i)).toBeInTheDocument()
+
+    fireEvent.click(checkboxFor('alpha-review.mp4'))
+    expect(screen.getByText('Đã chọn 2 mục')).toBeInTheDocument()
+    expect(requeueBtn()).toBeEnabled()
+    expect(screen.getByText(/chưa có ID trên nền tảng/i)).toBeInTheDocument()
+
+    fireEvent.click(requeueBtn())
+    await waitFor(() => {
+      expect(props.onRequeueReviewBulk).toHaveBeenCalledWith(expect.arrayContaining([104, 107]))
+    })
+    await waitFor(() => {
+      expect(screen.queryByText(/Đã chọn/)).not.toBeInTheDocument()
+    })
+
+    fireEvent.click(checkboxFor('ig-comment-fail.mp4'))
+    expect(requeueBtn()).toBeDisabled()
+    fireEvent.click(cancelBulkBtn())
+    const confirmButton = (await screen.findByText('Xác nhận hủy')).closest('button') as HTMLElement
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => {
+      expect(props.onCancelBulk).toHaveBeenCalledWith([105])
+    })
+  })
+
+  it('shows Trộn thứ tự and per-row Lên/Xuống controls on single-channel Chờ đăng only for unlocked scheduled items', async () => {
+    const queue: QueueItem[] = [
+      {
+        ...makeQueue()[0],
+        id: 101,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-1.mp4',
+        scheduledAt: '2026-12-16T02:00:00.000Z',
+        locked: false,
+        state: 'scheduled'
+      },
+      {
+        ...makeQueue()[1],
+        id: 102,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-locked.mp4',
+        scheduledAt: '2026-12-16T05:30:00.000Z',
+        locked: true,
+        state: 'scheduled'
+      },
+      {
+        ...makeQueue()[0],
+        id: 112,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-2.mp4',
+        scheduledAt: '2026-12-17T02:00:00.000Z',
+        locked: false,
+        state: 'scheduled'
+      },
+      {
+        ...makeQueue()[0],
+        id: 113,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-3.mp4',
+        scheduledAt: '2026-12-18T02:00:00.000Z',
+        locked: false,
+        state: 'scheduled'
+      },
+      {
+        ...makeQueue()[2],
+        id: 114,
+        channelId: 'facebook:p1',
+        videoPath: 'C:/videos/alpha-retry.mp4',
+        scheduledAt: '2026-12-18T05:00:00.000Z',
+        locked: false,
+        state: 'retry_wait'
+      }
+    ]
+    const onReorderItem = vi.fn().mockResolvedValue(undefined)
+    const onShuffleChannel = vi.fn().mockResolvedValue(3)
+    const { props } = renderQueuePage({ queue, onReorderItem, onShuffleChannel })
+
+    expect(screen.queryByText('Trộn thứ tự')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Lên')).not.toBeInTheDocument()
+
+    const switcher = screen.getByLabelText('Danh sách kênh')
+    fireEvent.click(within(switcher).getByText('Page Hoa Alpha'))
+
+    const shuffleBtn = screen.getByText('Trộn thứ tự').closest('button') as HTMLElement
+    expect(shuffleBtn).toBeEnabled()
+
+    const rowFor = (filename: string): HTMLElement =>
+      screen.getByText(filename).closest('tr') as HTMLElement
+
+    const firstUp = within(rowFor('alpha-1.mp4')).getByLabelText('Lên')
+    const firstDown = within(rowFor('alpha-1.mp4')).getByLabelText('Xuống')
+    expect(firstUp).toBeDisabled()
+    expect(firstDown).toBeEnabled()
+
+    expect(within(rowFor('alpha-locked.mp4')).queryByLabelText('Lên')).not.toBeInTheDocument()
+    expect(within(rowFor('alpha-locked.mp4')).queryByLabelText('Xuống')).not.toBeInTheDocument()
+
+    const midUp = within(rowFor('alpha-2.mp4')).getByLabelText('Lên')
+    const midDown = within(rowFor('alpha-2.mp4')).getByLabelText('Xuống')
+    expect(midUp).toBeEnabled()
+    expect(midDown).toBeEnabled()
+
+    const lastUp = within(rowFor('alpha-3.mp4')).getByLabelText('Lên')
+    const lastDown = within(rowFor('alpha-3.mp4')).getByLabelText('Xuống')
+    expect(lastUp).toBeEnabled()
+    expect(lastDown).toBeDisabled()
+
+    expect(within(rowFor('alpha-retry.mp4')).queryByLabelText('Lên')).not.toBeInTheDocument()
+    expect(within(rowFor('alpha-retry.mp4')).queryByLabelText('Xuống')).not.toBeInTheDocument()
+
+    fireEvent.click(firstDown)
+    await waitFor(() => {
+      expect(props.onReorderItem).toHaveBeenCalledWith(101, 'down')
+    })
+    expect(document.querySelector('.ant-drawer')).toBeNull()
+
+    fireEvent.click(midUp)
+    await waitFor(() => {
+      expect(props.onReorderItem).toHaveBeenCalledWith(112, 'up')
+    })
+    expect(document.querySelector('.ant-drawer')).toBeNull()
+
+    fireEvent.click(shuffleBtn)
+    expect(
+      await screen.findByText(
+        'Chỉ hoán đổi giờ giữa các bài chưa khóa; các bài Đặt tay được giữ nguyên.'
+      )
+    ).toBeInTheDocument()
+    const popover = document.querySelector('.ant-popover') as HTMLElement
+    expect(popover).not.toBeNull()
+    fireEvent.click(within(popover).getByText('Trộn thứ tự').closest('button') as HTMLElement)
+
+    await waitFor(() => {
+      expect(props.onShuffleChannel).toHaveBeenCalledWith('facebook:p1')
+    })
+
+    fireEvent.click(within(switcher).getByText('Page Gia Dụng Beta'))
+    const actionsBar = document.querySelector('.queue-workspace-actions') as HTMLElement
+    expect(within(actionsBar).getByText('Trộn thứ tự').closest('button')).toBeDisabled()
   })
 })
