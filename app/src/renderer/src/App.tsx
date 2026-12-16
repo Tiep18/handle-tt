@@ -344,6 +344,12 @@ function App(): React.JSX.Element {
             initialChannelId={importInitialChannelId}
             busy={busy}
             onPreview={(preferredChannelId) => window.api.preview(preferredChannelId)}
+            onPreviewFile={async (file, preferredChannelId) => {
+              if (!window.api.previewFile) {
+                throw new Error('Tính năng kéo-thả file Excel chưa khả dụng.')
+              }
+              return window.api.previewFile(file, preferredChannelId)
+            }}
             onSave={async (input) => {
               const count = await window.api.save(input)
               await refreshState(true)

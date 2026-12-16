@@ -727,4 +727,192 @@ describe('ImportPage', () => {
     expect(titleSpan).toHaveClass('table-ellipsis-cell')
     expect(titleSpan).toHaveAttribute('title', longTitle)
   })
+
+  it('auto-excludes duplicate channels from defaults dynamically and allows saving remaining channels without extra warning', async () => {
+    const preview = makePreview([
+      makeRow({
+        rowNumber: 2,
+        filename: 'already-on-fb.mp4',
+        title: 'Video đã đăng FB',
+        description: 'Mô tả hợp lệ',
+        existingByChannel: { 'facebook:p1': 'completed' }
+      })
+    ])
+    const onPreview = vi.fn().mockResolvedValue(preview)
+    const onSave = vi.fn().mockResolvedValue(1)
+
+    render(
+      <ConfigProvider theme={handleTtTheme}>
+        <ImportPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          onPreview={onPreview}
+          onSave={onSave}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn file Excel và thư mục video' }))
+    await screen.findByText('already-on-fb.mp4')
+
+    // Dynamically change defaults to include both facebook:p1 (duplicate) and youtube:yt1 (new)
+    const defaultSelect = screen.getByRole('combobox', { name: 'Kênh mặc định cho cả file' })
+    fireEvent.mouseDown(defaultSelect)
+    fireEvent.click(await screen.findByText('Facebook · Page Hoa 1'))
+    fireEvent.click(await screen.findByText('YouTube · Shorts Chính'))
+
+    const row2Select = screen.getByRole('combobox', { name: 'Kênh dòng 2' })
+    const row2Container = row2Select.closest('.ant-select') as HTMLElement
+    expect(within(row2Container).queryByText('Facebook · Page Hoa 1')).not.toBeInTheDocument()
+    expect(within(row2Container).getByText('YouTube · Shorts Chính')).toBeInTheDocument()
+
+    expect(await screen.findByText(/Đã bỏ qua: Page Hoa 1 \(Đã đăng\)/i)).toBeInTheDocument()
+    expect(screen.getByText(/Đã tự bỏ qua 1 lượt kênh trùng video/i)).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: /Chấp nhận cảnh báo/i })).not.toBeInTheDocument()
+
+    const confirmButton = screen.getByRole('button', { name: 'Xác nhận xếp lịch' })
+    expect(confirmButton).toBeEnabled()
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith({
+        id: preview.id,
+        acceptWarnings: false,
+        rows: [{ rowNumber: 2, channelIds: ['youtube:yt1'] }]
+      })
+    })
+  })
+
+  it('requires warning and same-platform checkboxes when manually re-selecting a duplicate channel with another same-platform channel', async () => {
+    const preview = makePreview([
+      makeRow({
+        rowNumber: 2,
+        filename: 'reup-clip.mp4',
+        title: 'Video đăng lại',
+        description: 'Mô tả đăng lại',
+        existingByChannel: { 'facebook:p1': 'completed' }
+      })
+    ])
+    const onPreview = vi.fn().mockResolvedValue(preview)
+    const onSave = vi.fn().mockResolvedValue(3)
+
+    render(
+      <ConfigProvider theme={handleTtTheme}>
+        <ImportPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          initialChannelId="facebook:p1"
+          onPreview={onPreview}
+          onSave={onSave}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    // Add youtube:yt1 to defaults alongside initial facebook:p1
+    const defaultSelect = screen.getByRole('combobox', { name: 'Kênh mặc định cho cả file' })
+    fireEvent.mouseDown(defaultSelect)
+    fireEvent.click(await screen.findByText('YouTube · Shorts Chính'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn file Excel và thư mục video' }))
+    await screen.findByText('reup-clip.mp4')
+
+    const row2Select = screen.getByRole('combobox', { name: 'Kênh dòng 2' })
+    const row2Container = row2Select.closest('.ant-select') as HTMLElement
+    expect(within(row2Container).queryByText('Facebook · Page Hoa 1')).not.toBeInTheDocument()
+    expect(within(row2Container).getByText('YouTube · Shorts Chính')).toBeInTheDocument()
+
+    // Manually re-add facebook:p1 and also facebook:p2 to trigger both duplicate & same-platform gates
+    fireEvent.mouseDown(row2Select)
+    const fb1Options = await screen.findAllByText('Facebook · Page Hoa 1')
+    fireEvent.click(fb1Options.at(-1)!)
+    const fb2Options = await screen.findAllByText('Facebook · Page Gia Dụng 2')
+    fireEvent.click(fb2Options.at(-1)!)
+
+    expect(
+      await screen.findByText(/Video đã từng có trên: Page Hoa 1 \(Đã đăng\)/i)
+    ).toBeInTheDocument()
+
+    const confirmButton = screen.getByRole('button', { name: 'Xác nhận xếp lịch' })
+    const warningCheckbox = await screen.findByRole('checkbox', { name: /Chấp nhận cảnh báo/i })
+    const samePlatformCheckbox = await screen.findByRole('checkbox', {
+      name: 'Tôi xác nhận đăng cùng nội dung lên nhiều kênh cùng nền tảng'
+    })
+
+    expect(confirmButton).toBeDisabled()
+
+    fireEvent.click(warningCheckbox)
+    expect(confirmButton).toBeDisabled()
+
+    fireEvent.click(samePlatformCheckbox)
+    expect(confirmButton).toBeEnabled()
+
+    fireEvent.click(confirmButton)
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith({
+        id: preview.id,
+        acceptWarnings: true,
+        rows: [{ rowNumber: 2, channelIds: ['youtube:yt1', 'facebook:p1', 'facebook:p2'] }]
+      })
+    })
+  })
+
+  it('validates dropped files and calls onPreviewFile for a single .xlsx drop', async () => {
+    const preview = makePreview([
+      makeRow({
+        rowNumber: 2,
+        filename: 'dropped-clip.mp4',
+        title: 'Video kéo thả',
+        description: 'Mô tả từ file kéo thả'
+      })
+    ])
+    const onPreviewFile = vi.fn().mockResolvedValue(preview)
+
+    render(
+      <ConfigProvider theme={handleTtTheme}>
+        <ImportPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          initialChannelId="facebook:p1"
+          onPreview={vi.fn()}
+          onPreviewFile={onPreviewFile}
+          onSave={vi.fn().mockResolvedValue(1)}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    const dropzone = screen.getByRole('region', { name: /Vùng kéo-thả file Excel/i })
+
+    fireEvent.dragOver(dropzone, { dataTransfer: { files: [] } })
+    expect(dropzone).toHaveClass('import-dropzone--active')
+    fireEvent.dragLeave(dropzone)
+    expect(dropzone).not.toHaveClass('import-dropzone--active')
+
+    // Reject non-.xlsx file
+    const badFile = new File(['abc'], 'notes.txt', { type: 'text/plain' })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [badFile] } })
+    expect(await screen.findByText(/Chỉ hỗ trợ file Excel \(\.xlsx\)/i)).toBeInTheDocument()
+    expect(onPreviewFile).not.toHaveBeenCalled()
+
+    // Reject multiple files
+    const xlsx1 = new File(['1'], 'one.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    })
+    const xlsx2 = new File(['2'], 'two.xlsx', {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    })
+    fireEvent.drop(dropzone, { dataTransfer: { files: [xlsx1, xlsx2] } })
+    expect(await screen.findByText(/Chỉ hỗ trợ kéo-thả 1 file Excel/i)).toBeInTheDocument()
+    expect(onPreviewFile).not.toHaveBeenCalled()
+
+    // Accept single .xlsx file
+    fireEvent.drop(dropzone, { dataTransfer: { files: [xlsx1] } })
+    await waitFor(() => {
+      expect(onPreviewFile).toHaveBeenCalledWith(xlsx1, 'facebook:p1')
+    })
+    expect(await screen.findByText('dropped-clip.mp4')).toBeInTheDocument()
+    expect(screen.queryByText(/Chỉ hỗ trợ file Excel/i)).not.toBeInTheDocument()
+  })
 })

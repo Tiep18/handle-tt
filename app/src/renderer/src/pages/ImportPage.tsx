@@ -10,12 +10,15 @@ import type {
   ChannelPlatform,
   ImportPreview,
   ImportRow,
-  PlatformConnectionSummary
+  PlatformConnectionSummary,
+  QueueState
 } from '../../../shared/importTypes'
 import {
+  findDuplicateChannelRows,
   findSamePlatformMultiChannelRows,
   hasInstagramLinkWarning,
-  hasYoutubeLinkWarning
+  hasYoutubeLinkWarning,
+  type DuplicateChannelConflict
 } from '../../../shared/importWarnings'
 import { PlatformBadge } from '../components/PlatformBadge'
 import { formatIpcError } from '../styles/theme'
@@ -32,6 +35,24 @@ const PLATFORM_ORDER: Record<ChannelPlatform, number> = {
   youtube: 2
 }
 
+const DUPLICATE_STATE_LABELS: Record<QueueState, string> = {
+  scheduled: 'Đang chờ',
+  publishing: 'Đang đăng',
+  retry_wait: 'Đang thử lại',
+  comment_pending: 'Chờ bình luận',
+  commenting: 'Đang bình luận',
+  completed: 'Đã đăng',
+  comment_failed: 'Lỗi bình luận',
+  review: 'Cần xử lý',
+  comment_review: 'Cần xử lý bình luận',
+  cancelled: 'Đã hủy'
+}
+
+function isActiveDuplicate(row: ImportRow, channelId: string): boolean {
+  const state = row.existingByChannel?.[channelId]
+  return Boolean(state && state !== 'cancelled')
+}
+
 export interface ImportPageProps {
   connections: PlatformConnectionSummary[]
   channels: Channel[]
@@ -39,6 +60,7 @@ export interface ImportPageProps {
   initialPreview?: ImportPreview | null
   busy?: boolean
   onPreview: (preferredChannelId?: string) => Promise<ImportPreview | null>
+  onPreviewFile?: (file: File, preferredChannelId?: string) => Promise<ImportPreview | null>
   onSave: (input: {
     id: string
     acceptWarnings: boolean
@@ -87,6 +109,7 @@ export function ImportPage({
   initialPreview = null,
   busy = false,
   onPreview,
+  onPreviewFile,
   onSave,
   onOpenSettings,
   onImported
@@ -100,6 +123,7 @@ export function ImportPage({
   const [overrides, setOverrides] = useState<Record<number, string[]>>({})
   const [acceptWarnings, setAcceptWarnings] = useState(false)
   const [confirmSamePlatform, setConfirmSamePlatform] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -111,6 +135,7 @@ export function ImportPage({
 
   function updateDefaults(next: string[]): void {
     setEditedDefaults(next)
+    setAcceptWarnings(false)
     setConfirmSamePlatform(false)
   }
 
@@ -154,8 +179,41 @@ export function ImportPage({
   ]
 
   const rows = preview?.rows ?? []
-  const selectedForRow = (rowNumber: number): string[] =>
-    (overrides[rowNumber] ?? defaults).filter((id) => enabledChannelMap.has(id))
+  const rowByNumber = new Map(rows.map((row) => [row.rowNumber, row]))
+  const selectedForRow = (rowNumber: number): string[] => {
+    const override = overrides[rowNumber]
+    if (override !== undefined) {
+      return override.filter((id) => enabledChannelMap.has(id))
+    }
+    const row = rowByNumber.get(rowNumber)
+    return defaults.filter(
+      (id) => enabledChannelMap.has(id) && !(row && isActiveDuplicate(row, id))
+    )
+  }
+
+  const autoSkippedForRow = (row: ImportRow): DuplicateChannelConflict[] => {
+    if (row.error || overrides[row.rowNumber] !== undefined || !row.existingByChannel) {
+      return []
+    }
+    const skipped: DuplicateChannelConflict[] = []
+    for (const channelId of new Set(defaults)) {
+      const channel = enabledChannelMap.get(channelId)
+      const state = row.existingByChannel[channelId]
+      if (!channel || !state || state === 'cancelled') continue
+      skipped.push({
+        channelId,
+        channelName: channel.name,
+        state
+      })
+    }
+    return skipped
+  }
+
+  const autoSkippedByRow = new Map(rows.map((row) => [row.rowNumber, autoSkippedForRow(row)]))
+  const totalAutoSkipped = Array.from(autoSkippedByRow.values()).reduce(
+    (sum, list) => sum + list.length,
+    0
+  )
 
   const getPlatformCheck = (row: ImportRow): PlatformValidationResult => {
     const selectedIds = selectedForRow(row.rowNumber)
@@ -177,11 +235,13 @@ export function ImportPage({
   }
 
   const rowChecks = new Map(rows.map((row) => [row.rowNumber, getPlatformCheck(row)]))
+  const duplicateRows = findDuplicateChannelRows(rows, selectedForRow, enabledChannelMap)
+  const duplicateByRow = new Map(duplicateRows.map((entry) => [entry.rowNumber, entry]))
   const included = rows.filter((row) => !row.error && selectedForRow(row.rowNumber).length > 0)
   const hasPlatformErrors = included.some((row) => Boolean(rowChecks.get(row.rowNumber)?.error))
-  const hasBlockingWarnings = included.some((row) =>
-    Boolean(row.warning || rowChecks.get(row.rowNumber)?.warning)
-  )
+  const hasBlockingWarnings =
+    included.some((row) => Boolean(row.warning || rowChecks.get(row.rowNumber)?.warning)) ||
+    duplicateRows.length > 0
   const showInstagramLinkWarning = hasInstagramLinkWarning(rows, selectedForRow, enabledChannelMap)
   const showYoutubeLinkWarning = hasYoutubeLinkWarning(
     rows.map((row) => ({ ...row, description: row.description ?? row.caption })),
@@ -194,18 +254,20 @@ export function ImportPage({
     (!hasBlockingWarnings || acceptWarnings) &&
     (!samePlatformRows.length || confirmSamePlatform)
 
-  async function handleChooseFiles(): Promise<void> {
+  function preferredChannel(): string | undefined {
+    return defaults.length === 1
+      ? defaults[0]
+      : initialChannelId && enabledChannelMap.has(initialChannelId)
+        ? initialChannelId
+        : undefined
+  }
+
+  async function runPreview(loader: () => Promise<ImportPreview | null>): Promise<void> {
     setSubmitting(true)
     setError('')
     setNotice('')
     try {
-      const preferred =
-        defaults.length === 1
-          ? defaults[0]
-          : initialChannelId && enabledChannelMap.has(initialChannelId)
-            ? initialChannelId
-            : undefined
-      const result = await onPreview(preferred)
+      const result = await loader()
       if (!result) return
       setPreview(result)
       setOverrides({})
@@ -216,6 +278,32 @@ export function ImportPage({
     } finally {
       setSubmitting(false)
     }
+  }
+
+  async function handleChooseFiles(): Promise<void> {
+    await runPreview(() => onPreview(preferredChannel()))
+  }
+
+  async function handleDroppedFiles(fileList: FileList | File[]): Promise<void> {
+    const files = Array.from(fileList)
+    if (files.length === 0) return
+    if (files.length !== 1) {
+      setError('Chỉ hỗ trợ kéo-thả 1 file Excel (.xlsx) mỗi lần.')
+      setNotice('')
+      return
+    }
+    const [file] = files
+    if (!file.name.toLowerCase().endsWith('.xlsx')) {
+      setError('Chỉ hỗ trợ file Excel (.xlsx).')
+      setNotice('')
+      return
+    }
+    if (!onPreviewFile) {
+      setError('Tính năng kéo-thả file Excel chưa khả dụng.')
+      setNotice('')
+      return
+    }
+    await runPreview(() => onPreviewFile(file, preferredChannel()))
   }
 
   async function handleSaveImport(): Promise<void> {
@@ -321,48 +409,69 @@ export function ImportPage({
     {
       title: 'Kênh đăng',
       width: 210,
-      render: (_, row) => (
-        <Space orientation="vertical" size={4} className="row-channels">
-          <Select
-            aria-label={`Kênh dòng ${row.rowNumber}`}
-            mode="multiple"
-            showSearch={{ optionFilterProp: 'label' }}
-            options={groupedOptions}
-            value={selectedForRow(row.rowNumber)}
-            disabled={effectiveBusy || Boolean(row.error)}
-            placeholder="Bỏ qua dòng này"
-            onChange={(value) => {
-              setOverrides((old) => ({ ...old, [row.rowNumber]: value }))
-              setConfirmSamePlatform(false)
-            }}
-          />
-          {overrides[row.rowNumber] && (
-            <Button
-              size="small"
-              type="link"
-              disabled={effectiveBusy}
-              onClick={() => {
-                setOverrides((old) =>
-                  Object.fromEntries(
-                    Object.entries(old).filter(([key]) => Number(key) !== row.rowNumber)
-                  )
-                )
+      render: (_, row) => {
+        const skipped = autoSkippedByRow.get(row.rowNumber) ?? []
+        return (
+          <Space orientation="vertical" size={4} className="row-channels">
+            <Select
+              aria-label={`Kênh dòng ${row.rowNumber}`}
+              mode="multiple"
+              showSearch={{ optionFilterProp: 'label' }}
+              options={groupedOptions}
+              value={selectedForRow(row.rowNumber)}
+              disabled={effectiveBusy || Boolean(row.error)}
+              placeholder="Bỏ qua dòng này"
+              onChange={(value) => {
+                setOverrides((old) => ({ ...old, [row.rowNumber]: value }))
+                setAcceptWarnings(false)
                 setConfirmSamePlatform(false)
               }}
-            >
-              Dùng kênh mặc định
-            </Button>
-          )}
-        </Space>
-      )
+            />
+            {skipped.length > 0 && (
+              <Typography.Text type="secondary" className="import-duplicate-hint">
+                Đã bỏ qua:{' '}
+                {skipped
+                  .map((item) => `${item.channelName} (${DUPLICATE_STATE_LABELS[item.state]})`)
+                  .join(', ')}
+              </Typography.Text>
+            )}
+            {overrides[row.rowNumber] && (
+              <Button
+                size="small"
+                type="link"
+                disabled={effectiveBusy}
+                onClick={() => {
+                  setOverrides((old) =>
+                    Object.fromEntries(
+                      Object.entries(old).filter(([key]) => Number(key) !== row.rowNumber)
+                    )
+                  )
+                  setAcceptWarnings(false)
+                  setConfirmSamePlatform(false)
+                }}
+              >
+                Dùng kênh mặc định
+              </Button>
+            )}
+          </Space>
+        )
+      }
     },
     {
       title: 'Kiểm tra',
       width: 140,
       render: (_, row) => {
         const platformCheck = rowChecks.get(row.rowNumber)
+        const duplicateEntry = duplicateByRow.get(row.rowNumber)
+        const duplicateWarning = duplicateEntry
+          ? `Video đã từng có trên: ${duplicateEntry.conflicts
+              .map(
+                (conflict) => `${conflict.channelName} (${DUPLICATE_STATE_LABELS[conflict.state]})`
+              )
+              .join(', ')}.`
+          : null
         const effectiveError = row.error ?? platformCheck?.error ?? null
-        const effectiveWarnings = [row.warning, platformCheck?.warning].filter(
+        const effectiveWarnings = [row.warning, platformCheck?.warning, duplicateWarning].filter(
           (item): item is string => Boolean(item)
         )
         if (effectiveError) {
@@ -476,6 +585,37 @@ export function ImportPage({
               </div>
             )}
 
+            <div
+              className={`import-dropzone${dragActive ? ' import-dropzone--active' : ''}`}
+              role="region"
+              aria-label="Vùng kéo-thả file Excel (.xlsx)"
+              onDragOver={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                if (!effectiveBusy) setDragActive(true)
+              }}
+              onDragLeave={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+                setDragActive(false)
+              }}
+              onDrop={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                setDragActive(false)
+                if (!effectiveBusy) {
+                  void handleDroppedFiles(event.dataTransfer.files)
+                }
+              }}
+            >
+              <Typography.Text strong>Kéo thả file Excel (.xlsx) vào đây</Typography.Text>
+              <Typography.Text type="secondary">
+                Nếu có thư mục <code>videos/</code> cùng cấp với file Excel, ứng dụng sẽ tự động đọc
+                và mở bảng xem trước ngay.
+              </Typography.Text>
+            </div>
+
             <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
               Trang tính đầu tiên dùng chuẩn 5 cột: <code>video_filename</code>, <code>title</code>,{' '}
               <code>description</code>, <code>tag</code>, <code>comment</code> (vẫn hỗ trợ file 3
@@ -521,6 +661,15 @@ export function ImportPage({
               />
             )}
 
+            {duplicateRows.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                title="Cảnh báo đăng lại video đã có trên kênh"
+                description={`Phát hiện ${duplicateRows.length} dòng chọn kênh đã từng có video này. Kiểm tra cột Kiểm tra và tích xác nhận bên dưới nếu bạn muốn đăng lại.`}
+              />
+            )}
+
             <Table<ImportRow>
               size="small"
               tableLayout="fixed"
@@ -532,9 +681,16 @@ export function ImportPage({
             />
 
             <div className="import-footer">
-              <Typography.Text className="tabular-nums">
-                {included.length}/{rows.length} dòng sẽ được đưa vào lịch
-              </Typography.Text>
+              <div className="import-footer-summary">
+                <Typography.Text className="tabular-nums">
+                  {included.length}/{rows.length} dòng sẽ được đưa vào lịch
+                </Typography.Text>
+                {totalAutoSkipped > 0 && (
+                  <Typography.Text type="secondary" className="tabular-nums">
+                    Đã tự bỏ qua {totalAutoSkipped} lượt kênh trùng video
+                  </Typography.Text>
+                )}
+              </div>
 
               <div className="import-confirm-stack">
                 {hasBlockingWarnings && (
@@ -543,7 +699,7 @@ export function ImportPage({
                     disabled={effectiveBusy}
                     onChange={(event) => setAcceptWarnings(event.target.checked)}
                   >
-                    Chấp nhận cảnh báo video &amp; nội dung
+                    Chấp nhận cảnh báo video, nội dung &amp; đăng lại kênh trùng
                   </Checkbox>
                 )}
 

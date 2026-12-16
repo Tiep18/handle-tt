@@ -772,6 +772,39 @@ body {
   flex-wrap: wrap;
 }
 
+.import-dropzone {
+  border: 1.5px dashed #bfd0ca;
+  border-radius: 8px;
+  padding: 14px 16px;
+  background: #fafcfb;
+  display: grid;
+  gap: 4px;
+  text-align: center;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.import-dropzone--active {
+  border-color: #1f5c52;
+  background: #eef4f2;
+}
+
+.import-duplicate-hint {
+  display: block;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.import-footer-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .import-preview-stack {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
