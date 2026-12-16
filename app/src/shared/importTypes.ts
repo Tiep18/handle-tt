@@ -231,7 +231,7 @@ export interface ImportApi {
     options: { privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }
   ): Promise<Channel>
   appSettings(): Promise<AppSettings>
-  updateAppSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+  updateAppSettings(patch: AppSettingsPatch): Promise<AppSettings>
   auditEvents(filter?: AuditFilter): Promise<AuditEvent[]>
   preview(preferredChannelId?: string): Promise<ImportPreview | null>
   save(input: {
@@ -240,7 +240,7 @@ export interface ImportApi {
     rows: { rowNumber: number; channelIds: string[] }[]
   }): Promise<number>
   queue(): Promise<QueueItem[]>
-  updateScheduled(id: number, input: { caption: string; comment: string }): Promise<QueueItem>
+  updateScheduled(id: number, input: UpdateScheduledInput): Promise<QueueItem>
   unlockScheduled(id: number): Promise<QueueItem>
   requeueReview(id: number): Promise<QueueItem>
   scheduler(): Promise<SchedulerSettings>

@@ -442,23 +442,23 @@ body {
 }
 
 .channel-filter-chips {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
 .channel-filter-chip {
+  flex: 1 0 auto;
+  text-align: center;
   appearance: none;
   border: 1px solid #d7dfdc;
   background: #f5f7f6;
   color: #3f4d49;
   border-radius: 6px;
-  padding: 4px 6px;
+  padding: 4px 8px;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -750,6 +750,26 @@ body {
 .row-channels,
 .row-channels .ant-select {
   width: 100%;
+}
+
+.import-content-summary {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.import-content-desc {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 13px;
+  color: #16211e;
+}
+
+.import-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .import-footer {

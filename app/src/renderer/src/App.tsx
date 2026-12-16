@@ -304,8 +304,7 @@ function App(): React.JSX.Element {
               await refreshState(true)
             }}
             onUpdateScheduled={async (id: number, input: UpdateScheduledInput) => {
-              // Transitional cast until Task 8 widens ImportApi.updateScheduled in importTypes.ts
-              await window.api.updateScheduled(id, input as { caption: string; comment: string })
+              await window.api.updateScheduled(id, input)
               await refreshState(false)
             }}
             onMoveScheduled={async (id, scheduledAt) => {
@@ -373,8 +372,7 @@ function App(): React.JSX.Element {
             scheduler={scheduler}
             busy={busy}
             onSaveAppSettings={async (patch: AppSettingsPatch) => {
-              // Transitional cast until Task 8 widens ImportApi.updateAppSettings in importTypes.ts
-              setAppSettings(await window.api.updateAppSettings(patch as Partial<AppSettings>))
+              setAppSettings(await window.api.updateAppSettings(patch))
             }}
             onConnectAccount={async (config) => {
               const result = await window.api.connectAccount(config)

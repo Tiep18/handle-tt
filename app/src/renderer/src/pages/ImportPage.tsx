@@ -1,21 +1,39 @@
 import { Alert, Button, Card, Checkbox, Empty, Select, Space, Table, Tag, Typography } from 'antd'
 import type { TableColumnsType } from 'antd'
 import { useState } from 'react'
+import {
+  validateContentForPlatforms,
+  type PlatformValidationResult
+} from '../../../shared/contentFormat'
 import type {
   Channel,
+  ChannelPlatform,
   ImportPreview,
   ImportRow,
-  MetaConnectionSummary
+  PlatformConnectionSummary
 } from '../../../shared/importTypes'
 import {
   findSamePlatformMultiChannelRows,
-  hasInstagramLinkWarning
+  hasInstagramLinkWarning,
+  hasYoutubeLinkWarning
 } from '../../../shared/importWarnings'
 import { PlatformBadge } from '../components/PlatformBadge'
 import { formatIpcError } from '../styles/theme'
 
+const PLATFORM_LABELS: Record<ChannelPlatform, string> = {
+  facebook: 'Facebook',
+  instagram: 'Instagram',
+  youtube: 'YouTube'
+}
+
+const PLATFORM_ORDER: Record<ChannelPlatform, number> = {
+  facebook: 0,
+  instagram: 1,
+  youtube: 2
+}
+
 export interface ImportPageProps {
-  connections: MetaConnectionSummary[]
+  connections: PlatformConnectionSummary[]
   channels: Channel[]
   initialChannelId?: string
   initialPreview?: ImportPreview | null
@@ -96,20 +114,32 @@ export function ImportPage({
     setConfirmSamePlatform(false)
   }
 
-  const unassignedChannels = enabledChannels.filter(
-    (channel) => !channel.connectionId || !connectionById.has(channel.connectionId)
+  const formatChannelOption = (channel: Channel): { value: string; label: string } => ({
+    value: channel.id,
+    label: `${PLATFORM_LABELS[channel.platform]} · ${channel.name}`
+  })
+
+  const sortChannels = (items: Channel[]): Channel[] =>
+    [...items].sort(
+      (a, b) =>
+        PLATFORM_ORDER[a.platform] - PLATFORM_ORDER[b.platform] || a.name.localeCompare(b.name)
+    )
+
+  const unassignedChannels = sortChannels(
+    enabledChannels.filter(
+      (channel) => !channel.connectionId || !connectionById.has(channel.connectionId)
+    )
   )
   const groupedOptions = [
     ...connections
       .map((connection) => {
-        const items = enabledChannels.filter((channel) => channel.connectionId === connection.id)
+        const items = sortChannels(
+          enabledChannels.filter((channel) => channel.connectionId === connection.id)
+        )
         if (!items.length) return null
         return {
           label: connection.name,
-          options: items.map((channel) => ({
-            value: channel.id,
-            label: `${channel.platform === 'facebook' ? 'Facebook' : 'Instagram'} · ${channel.name}`
-          }))
+          options: items.map(formatChannelOption)
         }
       })
       .filter((group): group is NonNullable<typeof group> => group !== null),
@@ -117,10 +147,7 @@ export function ImportPage({
       ? [
           {
             label: 'Kênh chưa gắn tài khoản',
-            options: unassignedChannels.map((channel) => ({
-              value: channel.id,
-              label: `${channel.platform === 'facebook' ? 'Facebook' : 'Instagram'} · ${channel.name}`
-            }))
+            options: unassignedChannels.map(formatChannelOption)
           }
         ]
       : [])
@@ -129,10 +156,41 @@ export function ImportPage({
   const rows = preview?.rows ?? []
   const selectedForRow = (rowNumber: number): string[] =>
     (overrides[rowNumber] ?? defaults).filter((id) => enabledChannelMap.has(id))
+
+  const getPlatformCheck = (row: ImportRow): PlatformValidationResult => {
+    const selectedIds = selectedForRow(row.rowNumber)
+    if (row.error || selectedIds.length === 0) {
+      return { error: null, warning: null }
+    }
+    const platforms = selectedIds
+      .map((id) => enabledChannelMap.get(id)?.platform)
+      .filter((platform): platform is ChannelPlatform => Boolean(platform))
+    return validateContentForPlatforms(
+      {
+        title: row.title ?? '',
+        description: row.description ?? row.caption,
+        tags: row.tags ?? [],
+        legacyFormat: row.legacyFormat
+      },
+      platforms
+    )
+  }
+
+  const rowChecks = new Map(rows.map((row) => [row.rowNumber, getPlatformCheck(row)]))
   const included = rows.filter((row) => !row.error && selectedForRow(row.rowNumber).length > 0)
-  const hasVideoWarnings = included.some((row) => Boolean(row.warning))
+  const hasPlatformErrors = included.some((row) => Boolean(rowChecks.get(row.rowNumber)?.error))
+  const hasBlockingWarnings = included.some((row) =>
+    Boolean(row.warning || rowChecks.get(row.rowNumber)?.warning)
+  )
   const showInstagramLinkWarning = hasInstagramLinkWarning(rows, selectedForRow, enabledChannelMap)
+  const showYoutubeLinkWarning = hasYoutubeLinkWarning(
+    rows.map((row) => ({ ...row, description: row.description ?? row.caption })),
+    selectedForRow,
+    enabledChannelMap
+  )
   const samePlatformRows = findSamePlatformMultiChannelRows(rows, selectedForRow, enabledChannelMap)
+  const effectiveAcceptWarnings =
+    (hasBlockingWarnings && acceptWarnings) || (samePlatformRows.length > 0 && confirmSamePlatform)
 
   async function handleChooseFiles(): Promise<void> {
     setSubmitting(true)
@@ -159,14 +217,14 @@ export function ImportPage({
   }
 
   async function handleSaveImport(): Promise<void> {
-    if (!preview || !included.length) return
+    if (!preview || !included.length || hasPlatformErrors) return
     setSubmitting(true)
     setError('')
     setNotice('')
     try {
       const count = await onSave({
         id: preview.id,
-        acceptWarnings,
+        acceptWarnings: effectiveAcceptWarnings,
         rows: included.map((row) => ({
           rowNumber: row.rowNumber,
           channelIds: selectedForRow(row.rowNumber)
@@ -187,12 +245,43 @@ export function ImportPage({
 
   const columns: TableColumnsType<ImportRow> = [
     { title: 'Dòng', dataIndex: 'rowNumber', width: 64 },
-    { title: 'Video', dataIndex: 'filename', ellipsis: true },
-    { title: 'Caption', dataIndex: 'caption', ellipsis: true },
-    { title: 'Bình luận', dataIndex: 'comment', ellipsis: true },
+    { title: 'Video', dataIndex: 'filename', width: 160, ellipsis: true },
+    {
+      title: 'Tiêu đề',
+      dataIndex: 'title',
+      width: 190,
+      ellipsis: true,
+      render: (value: string | undefined) =>
+        value?.trim() ? value : <Typography.Text type="secondary">—</Typography.Text>
+    },
+    {
+      title: 'Mô tả & Tag',
+      key: 'descriptionAndTags',
+      width: 260,
+      render: (_, row) => {
+        const description = (row.description ?? row.caption).trim()
+        const tags = row.tags ?? []
+        if (!description && !tags.length) {
+          return <Typography.Text type="secondary">—</Typography.Text>
+        }
+        return (
+          <div className="import-content-summary">
+            {description && <p className="import-content-desc">{description}</p>}
+            {tags.length > 0 && (
+              <div className="import-tag-list">
+                {tags.map((tag) => (
+                  <Tag key={tag}>#{tag}</Tag>
+                ))}
+              </div>
+            )}
+          </div>
+        )
+      }
+    },
+    { title: 'Bình luận', dataIndex: 'comment', width: 170, ellipsis: true },
     {
       title: 'Kênh đăng',
-      width: 300,
+      width: 270,
       render: (_, row) => (
         <Space orientation="vertical" size={4} className="row-channels">
           <Select
@@ -230,22 +319,29 @@ export function ImportPage({
     },
     {
       title: 'Kiểm tra',
-      width: 220,
-      render: (_, row) =>
-        row.error ? (
-          <Typography.Text type="danger">{row.error}</Typography.Text>
-        ) : row.warning ? (
-          <Typography.Text type="warning">{row.warning}</Typography.Text>
-        ) : (
-          <Tag color="green">Hợp lệ</Tag>
+      width: 230,
+      render: (_, row) => {
+        const platformCheck = rowChecks.get(row.rowNumber)
+        const effectiveError = row.error ?? platformCheck?.error ?? null
+        const effectiveWarnings = [row.warning, platformCheck?.warning].filter(
+          (item): item is string => Boolean(item)
         )
+        if (effectiveError) {
+          return <Typography.Text type="danger">{effectiveError}</Typography.Text>
+        }
+        if (effectiveWarnings.length > 0) {
+          return <Typography.Text type="warning">{effectiveWarnings.join(' ')}</Typography.Text>
+        }
+        return <Tag color="green">Hợp lệ</Tag>
+      }
     }
   ]
 
   const confirmDisabled =
     effectiveBusy ||
     !included.length ||
-    (hasVideoWarnings && !acceptWarnings) ||
+    hasPlatformErrors ||
+    (hasBlockingWarnings && !acceptWarnings) ||
     (samePlatformRows.length > 0 && !confirmSamePlatform)
 
   return (
@@ -254,8 +350,8 @@ export function ImportPage({
         <div>
           <Typography.Title level={1}>Nhập Excel & Xếp lịch</Typography.Title>
           <Typography.Text type="secondary">
-            Chọn rõ kênh đích trước khi xếp lịch để tránh đăng nhầm nội dung giữa các Page hoặc
-            Instagram.
+            Chọn rõ kênh đích trước khi xếp lịch để tránh đăng nhầm nội dung giữa các Page,
+            Instagram hoặc YouTube.
           </Typography.Text>
         </div>
       </div>
@@ -266,7 +362,7 @@ export function ImportPage({
       {enabledChannels.length === 0 ? (
         <Card className="app-card">
           <Empty
-            description="Chưa có kênh Facebook hoặc Instagram nào đang bật quản lý."
+            description="Chưa có kênh Facebook, Instagram hoặc YouTube nào đang bật quản lý."
             image={Empty.PRESENTED_IMAGE_SIMPLE}
           >
             <Button type="primary" onClick={onOpenSettings}>
@@ -291,7 +387,7 @@ export function ImportPage({
                   options={groupedOptions}
                   value={defaults}
                   disabled={effectiveBusy}
-                  placeholder="Tìm và chọn kênh Facebook hoặc Instagram"
+                  placeholder="Tìm và chọn kênh Facebook, Instagram hoặc YouTube"
                   onChange={updateDefaults}
                 />
                 <Typography.Text type="secondary">
@@ -330,9 +426,10 @@ export function ImportPage({
             )}
 
             <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              Trang tính đầu tiên dùng 3 cột: <code>video_filename</code>, <code>caption</code> và{' '}
-              <code>comment</code>. Nhập tên file như <code>clip.mp4</code> nằm trực tiếp trong thư
-              mục video đã chọn.
+              Trang tính đầu tiên dùng chuẩn 5 cột: <code>video_filename</code>, <code>title</code>,{' '}
+              <code>description</code>, <code>tag</code>, <code>comment</code> (vẫn hỗ trợ file 3
+              cột cũ <code>video_filename</code>, <code>caption</code>, <code>comment</code>). Nhập
+              tên file như <code>clip.mp4</code> nằm trực tiếp trong thư mục video đã chọn.
             </Typography.Paragraph>
           </div>
         </Card>
@@ -350,6 +447,15 @@ export function ImportPage({
               />
             )}
 
+            {showYoutubeLinkWarning && (
+              <Alert
+                type="info"
+                showIcon
+                title="Lưu ý liên kết ngoài trên YouTube Shorts"
+                description="Liên kết trong mô tả hoặc bình luận YouTube Shorts có thể không bấm trực tiếp được nếu kênh chưa bật tính năng nâng cao. Ứng dụng vẫn đăng nguyên văn nội dung đã chuẩn bị."
+              />
+            )}
+
             {samePlatformRows.length > 0 && (
               <Alert
                 type="warning"
@@ -358,7 +464,7 @@ export function ImportPage({
                 description={samePlatformRows
                   .map(
                     (entry) =>
-                      `Dòng ${entry.rowNumber} (${entry.count} kênh ${entry.platform === 'facebook' ? 'Facebook' : 'Instagram'})`
+                      `Dòng ${entry.rowNumber} (${entry.count} kênh ${PLATFORM_LABELS[entry.platform]})`
                   )
                   .join(' · ')}
               />
@@ -369,6 +475,7 @@ export function ImportPage({
               rowKey="rowNumber"
               dataSource={rows}
               columns={columns}
+              scroll={{ x: 'max-content' }}
               pagination={{ pageSize: 8, showSizeChanger: false }}
             />
 
@@ -378,13 +485,13 @@ export function ImportPage({
               </Typography.Text>
 
               <div className="import-confirm-stack">
-                {hasVideoWarnings && (
+                {hasBlockingWarnings && (
                   <Checkbox
                     checked={acceptWarnings}
                     disabled={effectiveBusy}
                     onChange={(event) => setAcceptWarnings(event.target.checked)}
                   >
-                    Chấp nhận cảnh báo video
+                    Chấp nhận cảnh báo video &amp; nội dung
                   </Checkbox>
                 )}
 
