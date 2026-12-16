@@ -34,6 +34,7 @@ export async function startOAuthCallbackServer(options: {
   redirectUri: string
   expectedState: string
   timeoutMs?: number
+  successHtml?: string
 }): Promise<OAuthCallbackServer> {
   const redirect = new URL(options.redirectUri)
   if (redirect.protocol !== 'http:' || redirect.hostname !== '127.0.0.1') {
@@ -68,7 +69,8 @@ export async function startOAuthCallbackServer(options: {
       )
       response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       response.end(
-        '<!doctype html><html><body><p>Connection completed. Return to the application.</p></body></html>'
+        options.successHtml ??
+          '<!doctype html><html><body><p>Connection completed. Return to the application.</p></body></html>'
       )
       settled = true
       resolveCode(code)

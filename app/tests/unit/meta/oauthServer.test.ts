@@ -33,3 +33,18 @@ it('accepts one matching callback on the configured loopback path', async () => 
   expect(response.status).toBe(200)
   await expect(callback.waitForCode).resolves.toBe('code-123')
 })
+
+it('renders custom successHtml on 200 callback response when provided', async () => {
+  const customHtml = '<!doctype html><html><body><h1>YouTube Connected</h1></body></html>'
+  const callback = await startOAuthCallbackServer({
+    redirectUri: 'http://127.0.0.1:0/oauth/callback',
+    expectedState: 'custom-state',
+    timeoutMs: 1_000,
+    successHtml: customHtml
+  })
+
+  const response = await fetch(`${callback.callbackUrl}?code=code-456&state=custom-state`)
+  expect(response.status).toBe(200)
+  expect(await response.text()).toBe(customHtml)
+  await expect(callback.waitForCode).resolves.toBe('code-456')
+})
