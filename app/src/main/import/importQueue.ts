@@ -15,6 +15,8 @@ import type {
   AuditEventInput,
   AuditFilter,
   AuditLevel,
+  BulkCancelResult,
+  BulkRequeueResult,
   Channel,
   ChannelInput,
   ChannelPlatform,
@@ -1347,6 +1349,263 @@ export class ImportQueue {
       this.db
         .prepare('UPDATE import_queue SET scheduledAt = ?, locked = 1 WHERE id = ?')
         .run(slot, id)
+    })
+  }
+
+  private static readonly cancellableBulkStates: ReadonlySet<QueueState> = new Set([
+    'scheduled',
+    'retry_wait',
+    'review',
+    'comment_failed',
+    'comment_review'
+  ])
+
+  /** Cancels multiple waiting/issue queue items in one transaction, skipping in-flight or terminal rows. */
+  cancelBulk(ids: number[]): BulkCancelResult {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) {
+      return { cancelledIds: [], skippedCount: 0 }
+    }
+
+    return this.transaction(() => {
+      const cancelledIds: number[] = []
+      const channelIds = new Set<string>()
+      const connectionIds = new Set<string | null>()
+      let skippedCount = 0
+
+      for (const id of uniqueIds) {
+        const existing = this.queueItemById(id)
+        if (!existing || !ImportQueue.cancellableBulkStates.has(existing.state)) {
+          skippedCount++
+          continue
+        }
+        if (!this.transition(id, existing.state, 'cancelled')) {
+          skippedCount++
+          continue
+        }
+        cancelledIds.push(id)
+        channelIds.add(existing.channelId)
+        connectionIds.add(this.channelConnectionId(existing.channelId))
+      }
+
+      if (cancelledIds.length > 0) {
+        this.recordAudit({
+          level: 'info',
+          category: 'schedule',
+          connectionId: connectionIds.size === 1 ? [...connectionIds][0] : null,
+          channelId: channelIds.size === 1 ? [...channelIds][0] : null,
+          queueItemId: cancelledIds.length === 1 ? cancelledIds[0] : null,
+          summary: `Hủy hàng loạt ${cancelledIds.length} mục trong hàng đợi`,
+          detail: `ID: ${cancelledIds.join(', ')}${skippedCount > 0 ? ` (bỏ qua ${skippedCount} mục)` : ''}`
+        })
+      }
+
+      return { cancelledIds, skippedCount }
+    })
+  }
+
+  /** Requeues eligible review items (remotePostId === null) sequentially into future channel slots. */
+  requeueReviewBulk(ids: number[], now = new Date()): BulkRequeueResult {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) {
+      return { requeuedIds: [], skippedCount: 0 }
+    }
+
+    return this.transaction(() => {
+      const eligible: QueueItem[] = []
+      let skippedCount = 0
+
+      for (const id of uniqueIds) {
+        const existing = this.queueItemById(id)
+        if (!existing || existing.state !== 'review' || existing.remotePostId !== null) {
+          skippedCount++
+          continue
+        }
+        eligible.push(existing)
+      }
+
+      if (eligible.length === 0) {
+        return { requeuedIds: [], skippedCount }
+      }
+
+      const parkSlot = this.db.prepare('UPDATE import_queue SET scheduledAt = ? WHERE id = ?')
+      for (const item of eligible) {
+        parkSlot.run(`swap:${item.id}`, item.id)
+      }
+
+      const occupiedByChannel = new Map<string, Set<string>>()
+      const scheduleByChannel = new Map<string, NormalizedChannelSchedule>()
+      const selectOccupied = this.db.prepare(
+        "SELECT scheduledAt FROM import_queue WHERE channelId = ? AND state <> 'cancelled'"
+      )
+      const requeueUpdate = this.db.prepare(
+        `UPDATE import_queue
+         SET state = 'scheduled',
+             scheduledAt = ?,
+             locked = 0,
+             error = NULL,
+             retryCount = 0,
+             nextRetryAt = NULL,
+             retryStage = NULL
+         WHERE id = ? AND state = 'review' AND remotePostId IS NULL`
+      )
+
+      const requeuedIds: number[] = []
+      const channelIds = new Set<string>()
+      const connectionIds = new Set<string | null>()
+      const assignedDetails: string[] = []
+
+      for (const item of eligible) {
+        let occupied = occupiedByChannel.get(item.channelId)
+        if (!occupied) {
+          const rows = selectOccupied.all(item.channelId) as Array<{ scheduledAt: string }>
+          occupied = new Set(rows.map((row) => row.scheduledAt))
+          occupiedByChannel.set(item.channelId, occupied)
+        }
+        let schedule = scheduleByChannel.get(item.channelId)
+        if (!schedule) {
+          schedule = this.channelSchedule(item.channelId)
+          scheduleByChannel.set(item.channelId, schedule)
+        }
+
+        const slot = nextSlot(now.getTime(), occupied, schedule)
+        const result = requeueUpdate.run(slot, item.id)
+        if (result.changes !== 1) {
+          throw new Error('Không thể xếp lại lịch cho bài này.')
+        }
+        occupied.add(slot)
+        requeuedIds.push(item.id)
+        channelIds.add(item.channelId)
+        connectionIds.add(this.channelConnectionId(item.channelId))
+        assignedDetails.push(`#${item.id} -> ${slot}`)
+      }
+
+      this.recordAudit(
+        {
+          level: 'info',
+          category: 'schedule',
+          connectionId: connectionIds.size === 1 ? [...connectionIds][0] : null,
+          channelId: channelIds.size === 1 ? [...channelIds][0] : null,
+          queueItemId: requeuedIds.length === 1 ? requeuedIds[0] : null,
+          summary: `Xếp lại lịch hàng loạt ${requeuedIds.length} bài cần kiểm tra`,
+          detail: `${assignedDetails.join(', ')}${skippedCount > 0 ? ` (bỏ qua ${skippedCount} mục)` : ''}`
+        },
+        now
+      )
+
+      return { requeuedIds, skippedCount }
+    })
+  }
+
+  /** Swaps scheduledAt between an unlocked scheduled item and its unlocked neighbor on the same channel. */
+  reorderChannelItem(id: number, direction: 'up' | 'down'): QueueItem[] {
+    return this.transaction(() => {
+      const target = this.requireQueueItem(
+        id,
+        'scheduled',
+        'Chỉ có thể đổi thứ tự bài đang chờ đăng.'
+      )
+      if (target.locked) {
+        throw new Error('Bài đang đặt giờ thủ công (Đặt tay), hãy mở khóa trước khi đổi thứ tự.')
+      }
+
+      const unlocked = decodeRows(
+        this.db
+          .prepare(
+            `SELECT ${queueColumns} FROM import_queue
+             WHERE channelId = ? AND state = 'scheduled' AND locked = 0
+             ORDER BY scheduledAt ASC, id ASC`
+          )
+          .all(target.channelId)
+      )
+      const index = unlocked.findIndex((item) => item.id === id)
+      const neighborIndex = direction === 'up' ? index - 1 : index + 1
+      const channelItems = (): QueueItem[] =>
+        decodeRows(
+          this.db
+            .prepare(
+              `SELECT ${queueColumns} FROM import_queue
+               WHERE channelId = ?
+               ORDER BY scheduledAt, id`
+            )
+            .all(target.channelId)
+        )
+
+      if (index === -1 || neighborIndex < 0 || neighborIndex >= unlocked.length) {
+        return channelItems()
+      }
+
+      const current = unlocked[index]
+      const neighbor = unlocked[neighborIndex]
+      const move = this.db.prepare('UPDATE import_queue SET scheduledAt = ? WHERE id = ?')
+      move.run(`swap:${current.id}`, current.id)
+      move.run(`swap:${neighbor.id}`, neighbor.id)
+      move.run(neighbor.scheduledAt, current.id)
+      move.run(current.scheduledAt, neighbor.id)
+
+      this.recordAudit({
+        level: 'info',
+        category: 'schedule',
+        connectionId: this.channelConnectionId(target.channelId),
+        channelId: target.channelId,
+        queueItemId: current.id,
+        summary: `Đổi vị trí bài #${current.id} (${direction === 'up' ? 'lên' : 'xuống'})`,
+        detail: `Hoán đổi giờ đăng với bài #${neighbor.id}: ${current.scheduledAt} ↔ ${neighbor.scheduledAt}`
+      })
+
+      return channelItems()
+    })
+  }
+
+  /** Randomly shuffles scheduledAt slots among unlocked scheduled items on one channel. */
+  shuffleChannelQueue(channelId: string, randomFn: () => number = Math.random): number {
+    return this.transaction(() => {
+      const channelRow = this.db
+        .prepare('SELECT connectionId FROM import_channels WHERE id = ?')
+        .get(channelId) as { connectionId: string | null } | undefined
+      if (!channelRow) {
+        throw new Error('Kênh đã chọn không tồn tại.')
+      }
+
+      const unlocked = decodeRows(
+        this.db
+          .prepare(
+            `SELECT ${queueColumns} FROM import_queue
+             WHERE channelId = ? AND state = 'scheduled' AND locked = 0
+             ORDER BY scheduledAt ASC, id ASC`
+          )
+          .all(channelId)
+      )
+      if (unlocked.length < 2) {
+        return 0
+      }
+
+      const slots = unlocked.map((item) => item.scheduledAt)
+      for (let i = slots.length - 1; i > 0; i--) {
+        const raw = randomFn()
+        const clamped = Number.isFinite(raw) ? Math.min(0.9999999999999999, Math.max(0, raw)) : 0
+        const j = Math.floor(clamped * (i + 1))
+        ;[slots[i], slots[j]] = [slots[j], slots[i]]
+      }
+
+      const move = this.db.prepare('UPDATE import_queue SET scheduledAt = ? WHERE id = ?')
+      for (const item of unlocked) {
+        move.run(`swap:${item.id}`, item.id)
+      }
+      for (let index = 0; index < unlocked.length; index++) {
+        move.run(slots[index], unlocked[index].id)
+      }
+
+      this.recordAudit({
+        level: 'info',
+        category: 'schedule',
+        connectionId: channelRow.connectionId ?? null,
+        channelId,
+        summary: `Trộn thứ tự ${unlocked.length} bài chờ đăng`,
+        detail: `Giữ nguyên các bài đặt tay (Đặt tay); ID đã trộn: ${unlocked.map((item) => item.id).join(', ')}`
+      })
+
+      return unlocked.length
     })
   }
 

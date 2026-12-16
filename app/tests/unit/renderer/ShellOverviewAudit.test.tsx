@@ -512,6 +512,10 @@ describe('App navigation state resets', () => {
       applyScheduleBulk: vi.fn(),
       moveScheduled: vi.fn(),
       cancelScheduled: vi.fn(),
+      cancelBulk: vi.fn().mockResolvedValue({ cancelledIds: [], skippedCount: 0 }),
+      requeueReviewBulk: vi.fn().mockResolvedValue({ requeuedIds: [], skippedCount: 0 }),
+      reorderChannelItem: vi.fn().mockResolvedValue([]),
+      shuffleChannelQueue: vi.fn().mockResolvedValue(0),
       ...overrides
     }
     ;(window as { api?: ImportApi }).api = apiMock

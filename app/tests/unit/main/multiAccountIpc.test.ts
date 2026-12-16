@@ -1177,4 +1177,92 @@ describe('multi-account Meta auth orchestration and IPC', () => {
       await rm(folder, { recursive: true, force: true })
     }
   })
+
+  it('validates Zod schemas and routes import:cancelBulk, import:requeueReviewBulk, import:reorderChannelItem, and import:shuffleChannelQueue', async () => {
+    const queue = new ImportQueue(':memory:')
+    const fakeWindow = { webContents: { mainFrame: {} } }
+    const invoke = async (name: string, input?: unknown): Promise<unknown> => {
+      const handler = electronState.handlers.get(`import:${name}`)
+      if (!handler) throw new Error(`Missing handler import:${name}`)
+      return handler(
+        { sender: fakeWindow.webContents, senderFrame: fakeWindow.webContents.mainFrame },
+        input
+      )
+    }
+
+    try {
+      queue.saveChannels([
+        { id: 'facebook:1', name: 'FB Page 1', platform: 'facebook' },
+        { id: 'instagram:1', name: 'IG Account 1', platform: 'instagram' }
+      ])
+      registerImport(
+        queue,
+        () => fakeWindow as never,
+        false,
+        () => undefined
+      )
+
+      const baseNow = new Date('2026-12-16T00:00:00.000Z')
+      queue.add(
+        'ipc-bulk-seed',
+        [
+          { channelIds: ['facebook:1'], videoPath: 'a.mp4', caption: 'A', comment: '' },
+          { channelIds: ['facebook:1'], videoPath: 'b.mp4', caption: 'B', comment: '' },
+          { channelIds: ['facebook:1'], videoPath: 'c.mp4', caption: 'C', comment: '' },
+          { channelIds: ['facebook:1'], videoPath: 'd.mp4', caption: 'D', comment: '' },
+          { channelIds: ['facebook:1'], videoPath: 'e.mp4', caption: 'E', comment: '' }
+        ],
+        baseNow
+      )
+      const [itemA, itemB, itemC, itemD, itemE] = queue.list()
+
+      // Zod validation rejections
+      await expect(invoke('cancelBulk', [])).rejects.toThrow()
+      await expect(invoke('cancelBulk', [0])).rejects.toThrow()
+      await expect(invoke('cancelBulk', [-2])).rejects.toThrow()
+      await expect(
+        invoke(
+          'cancelBulk',
+          Array.from({ length: 501 }, (_, idx) => idx + 1)
+        )
+      ).rejects.toThrow()
+      await expect(invoke('requeueReviewBulk', [])).rejects.toThrow()
+      await expect(invoke('requeueReviewBulk', [1.5])).rejects.toThrow()
+      await expect(invoke('reorderChannelItem', { id: 0, direction: 'up' })).rejects.toThrow()
+      await expect(
+        invoke('reorderChannelItem', { id: itemA.id, direction: 'left' })
+      ).rejects.toThrow()
+      await expect(invoke('shuffleChannelQueue', '')).rejects.toThrow()
+      await expect(invoke('shuffleChannelQueue', '   ')).rejects.toThrow()
+      await expect(invoke('shuffleChannelQueue', 'x'.repeat(129))).rejects.toThrow()
+
+      // reorderChannelItem via IPC
+      const reordered = (await invoke('reorderChannelItem', {
+        id: itemB.id,
+        direction: 'up'
+      })) as Array<{ id: number; scheduledAt: string }>
+      expect(reordered.find((i) => i.id === itemB.id)?.scheduledAt).toBe(itemA.scheduledAt)
+      expect(reordered.find((i) => i.id === itemA.id)?.scheduledAt).toBe(itemB.scheduledAt)
+
+      // shuffleChannelQueue via IPC
+      const shuffledCount = await invoke('shuffleChannelQueue', 'facebook:1')
+      expect(shuffledCount).toBe(5)
+
+      // Make itemC review (remotePostId = null) and itemD publishing
+      expect(queue.claim(itemC.id, 'scheduled')).toBe(true)
+      queue.fail(itemC.id, 'publishing', 'Timeout')
+      expect(queue.claim(itemD.id, 'scheduled')).toBe(true)
+
+      const requeueResult = await invoke('requeueReviewBulk', [itemC.id, itemD.id])
+      expect(requeueResult).toEqual({ requeuedIds: [itemC.id], skippedCount: 1 })
+      expect(queue.list().find((i) => i.id === itemC.id)?.state).toBe('scheduled')
+
+      const cancelResult = await invoke('cancelBulk', [itemD.id, itemE.id])
+      expect(cancelResult).toEqual({ cancelledIds: [itemE.id], skippedCount: 1 })
+      expect(queue.list().find((i) => i.id === itemE.id)?.state).toBe('cancelled')
+      expect(queue.list().find((i) => i.id === itemD.id)?.state).toBe('publishing')
+    } finally {
+      queue.close()
+    }
+  })
 })

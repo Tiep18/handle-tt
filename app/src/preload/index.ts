@@ -50,7 +50,12 @@ const api: ImportApi = {
   applyScheduleBulk: (input) => ipcRenderer.invoke('import:applyScheduleBulk', input),
   moveScheduled: (id, scheduledAt) =>
     ipcRenderer.invoke('import:moveScheduled', { id, scheduledAt }),
-  cancelScheduled: (id) => ipcRenderer.invoke('import:cancelScheduled', id)
+  cancelScheduled: (id) => ipcRenderer.invoke('import:cancelScheduled', id),
+  cancelBulk: (ids) => ipcRenderer.invoke('import:cancelBulk', ids),
+  requeueReviewBulk: (ids) => ipcRenderer.invoke('import:requeueReviewBulk', ids),
+  reorderChannelItem: (id, direction) =>
+    ipcRenderer.invoke('import:reorderChannelItem', { id, direction }),
+  shuffleChannelQueue: (channelId) => ipcRenderer.invoke('import:shuffleChannelQueue', channelId)
 }
 
 contextBridge.exposeInMainWorld('api', api)

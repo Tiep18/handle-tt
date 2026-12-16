@@ -81,6 +81,11 @@ const previewPathSchema = z.object({
   filePath: z.string().trim().max(4096),
   preferredChannelId: z.string().trim().min(1).max(128).optional()
 })
+const bulkQueueIdsSchema = z.array(z.number().int().positive()).min(1).max(500)
+const reorderChannelItemSchema = z.object({
+  id: z.number().int().positive(),
+  direction: z.enum(['up', 'down'])
+})
 
 export interface RegisterImportDeps {
   connectMetaAccount?: typeof connectMetaAccount
@@ -218,6 +223,17 @@ export function registerImport(
       throw new Error('Chỉ có thể hủy bài đang chờ.')
     }
   })
+  register('cancelBulk', (_window, input) => queue.cancelBulk(bulkQueueIdsSchema.parse(input)))
+  register('requeueReviewBulk', (_window, input) =>
+    queue.requeueReviewBulk(bulkQueueIdsSchema.parse(input))
+  )
+  register('reorderChannelItem', (_window, input) => {
+    const { id, direction } = reorderChannelItemSchema.parse(input)
+    return queue.reorderChannelItem(id, direction)
+  })
+  register('shuffleChannelQueue', (_window, input) =>
+    queue.shuffleChannelQueue(z.string().trim().min(1).max(128).parse(input))
+  )
   const login = loginLaunchOptions(process.platform, app.isPackaged, process.execPath)
   const schedulerSettings = (): SchedulerSettings => ({
     enabled: queue.schedulerEnabled(),

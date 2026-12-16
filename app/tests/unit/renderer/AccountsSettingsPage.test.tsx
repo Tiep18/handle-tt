@@ -59,6 +59,10 @@ function makeMockApi(overrides: Partial<ImportApi> = {}): ImportApi {
     applyScheduleBulk: vi.fn().mockResolvedValue(undefined),
     moveScheduled: vi.fn().mockResolvedValue(undefined),
     cancelScheduled: vi.fn().mockResolvedValue(undefined),
+    cancelBulk: vi.fn().mockResolvedValue({ cancelledIds: [], skippedCount: 0 }),
+    requeueReviewBulk: vi.fn().mockResolvedValue({ requeuedIds: [], skippedCount: 0 }),
+    reorderChannelItem: vi.fn().mockResolvedValue([]),
+    shuffleChannelQueue: vi.fn().mockResolvedValue(0),
     ...overrides
   }
 }

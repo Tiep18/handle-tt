@@ -211,6 +211,16 @@ export interface SchedulerSettings {
   notifications: boolean
 }
 
+export interface BulkCancelResult {
+  cancelledIds: number[]
+  skippedCount: number
+}
+
+export interface BulkRequeueResult {
+  requeuedIds: number[]
+  skippedCount: number
+}
+
 export interface ImportApi {
   channels(): Promise<Channel[]>
   connections(): Promise<MetaConnectionSummary[]>
@@ -261,6 +271,10 @@ export interface ImportApi {
   }): Promise<void>
   moveScheduled(id: number, scheduledAt: string): Promise<void>
   cancelScheduled(id: number): Promise<void>
+  cancelBulk(ids: number[]): Promise<BulkCancelResult>
+  requeueReviewBulk(ids: number[]): Promise<BulkRequeueResult>
+  reorderChannelItem(id: number, direction: 'up' | 'down'): Promise<QueueItem[]>
+  shuffleChannelQueue(channelId: string): Promise<number>
 }
 
 export function instagramUploadContainer(error: string | null): string | undefined {
