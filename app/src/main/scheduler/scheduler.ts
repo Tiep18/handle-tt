@@ -1,5 +1,5 @@
 import type { ImportQueue } from '../import/importQueue'
-import type { Channel, MetaConnectionSummary, QueueItem } from '../../shared/importTypes'
+import type { Channel, PlatformConnectionSummary, QueueItem } from '../../shared/importTypes'
 import { classifyPublishError, retryDelayMs } from './errorClassifier'
 
 export interface Publisher {
@@ -26,6 +26,14 @@ function isCommentStage(item: QueueItem): boolean {
 function elapsedFailureNow(now: Date, jobWallStart: number): Date {
   const rawElapsedMs = Math.max(0, Date.now() - jobWallStart)
   return new Date(now.getTime() + (rawElapsedMs >= 1_000 ? rawElapsedMs : 0))
+}
+
+function platformLabel(channel: Channel | undefined): 'YouTube' | 'Meta' {
+  return channel?.platform === 'youtube' ? 'YouTube' : 'Meta'
+}
+
+function itemMediaLabel(channel: Channel | undefined): 'video' | 'Reel' {
+  return channel?.platform === 'youtube' ? 'video' : 'Reel'
 }
 
 export class Scheduler {
@@ -203,12 +211,14 @@ export class Scheduler {
     item: QueueItem,
     now: Date,
     channels: Map<string, Channel>,
-    connections: Map<string, MetaConnectionSummary>
+    connections: Map<string, PlatformConnectionSummary>
   ): Promise<void> {
     const channel = channels.get(item.channelId)
     const connectionId = channel?.connectionId ?? null
     const connection = connectionId ? connections.get(connectionId) : undefined
     const connectionName = connection?.name
+    const providerName = platformLabel(channel)
+    const mediaLabel = itemMediaLabel(channel)
     const publisher = this.publisher(item.channelId)
     if (!this.queue.schedulerEnabled() || this.stopping) return
     if (!publisher) {
@@ -218,8 +228,7 @@ export class Scheduler {
         const alreadyAlerted = this.authAlertedConnections.has(connection.id)
         this.authAlertedConnections.add(connection.id)
         if (connection.status === 'active') {
-          const message =
-            'Thiếu hoặc không giải mã được quyền đăng kênh. Kết nối lại tài khoản Meta.'
+          const message = `Thiếu hoặc không giải mã được quyền đăng kênh. Kết nối lại tài khoản ${providerName}.`
           connection.status = 'reconnect_required'
           this.queue.setConnectionStatus(connection.id, 'reconnect_required', message, now)
           this.queue.recordAudit(
@@ -261,7 +270,7 @@ export class Scheduler {
       if (!this.queue.claim(item.id, claimState)) return
       try {
         postId = await publisher.publish(item)
-        if (!postId) throw new Error('Meta không trả về ID Reel.')
+        if (!postId) throw new Error(`${providerName} không trả về ID ${mediaLabel}.`)
       } catch (error) {
         this.handleFailure(
           item,
@@ -284,7 +293,7 @@ export class Scheduler {
           connectionId,
           channelId: item.channelId,
           queueItemId: item.id,
-          summary: `Đã đăng Reel lên ${channel?.name ?? item.channelId}`,
+          summary: `Đã đăng ${mediaLabel} lên ${channel?.name ?? item.channelId}`,
           detail: `Post ID: ${postId}`
         },
         now
@@ -300,7 +309,7 @@ export class Scheduler {
     let commentId: string
     try {
       commentId = await publisher.comment(postId, item.comment)
-      if (!commentId) throw new Error('Meta không trả về ID bình luận.')
+      if (!commentId) throw new Error(`${providerName} không trả về ID bình luận.`)
     } catch (error) {
       this.handleFailure(
         item,
@@ -342,6 +351,8 @@ export class Scheduler {
     const classified = classifyPublishError(error, stage)
     const connectionId = channel?.connectionId ?? null
     const channelLabel = channel?.name ?? item.channelId
+    const providerName = platformLabel(channel)
+    const mediaLabel = itemMediaLabel(channel)
 
     if (classified.kind === 'auth_expired') {
       this.queue.releaseAuthBlocked(item.id, fromState, stage, classified.publicMessage)
@@ -372,7 +383,7 @@ export class Scheduler {
           connectionId,
           channelId: item.channelId,
           queueItemId: item.id,
-          summary: `Phiên Meta hết hạn trên ${channelLabel}`,
+          summary: `Phiên ${providerName} hết hạn trên ${channelLabel}`,
           detail: classified.publicMessage
         },
         now
@@ -408,7 +419,7 @@ export class Scheduler {
           connectionId,
           channelId: item.channelId,
           queueItemId: item.id,
-          summary: `Không rõ kết quả đăng Reel #${item.id} (${channelLabel}) — cần kiểm tra trên Meta`,
+          summary: `Không rõ kết quả đăng ${mediaLabel} #${item.id} (${channelLabel}) — cần kiểm tra trên ${providerName}`,
           detail: classified.publicMessage
         },
         now
@@ -430,7 +441,7 @@ export class Scheduler {
           queueItemId: item.id,
           summary:
             stage === 'publish'
-              ? `Tạm hoãn đăng lại Reel #${item.id} lần ${nextAttempt}/${MAX_AUTO_RETRIES} (${channelLabel})`
+              ? `Tạm hoãn đăng lại ${mediaLabel} #${item.id} lần ${nextAttempt}/${MAX_AUTO_RETRIES} (${channelLabel})`
               : `Tạm hoãn gửi lại bình luận #${item.id} lần ${nextAttempt}/${MAX_AUTO_RETRIES} (${channelLabel})`,
           detail: classified.publicMessage
         },
@@ -453,7 +464,7 @@ export class Scheduler {
         queueItemId: item.id,
         summary:
           stage === 'publish'
-            ? `Đăng Reel #${item.id} thất bại (${channelLabel})`
+            ? `Đăng ${mediaLabel} #${item.id} thất bại (${channelLabel})`
             : `Gửi bình luận #${item.id} thất bại (${channelLabel})`,
         detail: classified.publicMessage
       },

@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, safeStorage, type BrowserWindow } from 'electron'
 import { z } from 'zod'
+import { validateContentForPlatforms } from '../../shared/contentFormat'
 import { connectMetaAccount } from '../meta/connectAccount'
+import { connectYoutubeAccount } from '../youtube/connectYoutubeAccount'
 import type { ImportPreview, SchedulerSettings } from '../../shared/importTypes'
-import { ImportQueue } from './importQueue'
+import { ImportQueue, type SecretCrypto } from './importQueue'
 import { maxImportRows, readImport } from './readImport'
 import { channelScheduleSchema } from './channelSchedule'
 import { canStoreCredentials } from '../scheduler/metaPublisher'
@@ -35,6 +37,16 @@ const connectAccountConfigSchema = z
     graphVersion: z.string().trim().max(32)
   })
   .optional()
+const connectYoutubeConfigSchema = z
+  .object({
+    clientId: z.string().trim().max(256),
+    clientSecret: z.string().trim().max(512)
+  })
+  .optional()
+const youtubeOptionsSchema = z.object({
+  privacyStatus: z.enum(['public', 'unlisted', 'private']),
+  madeForKids: z.boolean()
+})
 const appSettingsPatchSchema = z.object({
   defaultMetaAppId: z.string().trim().max(128).optional(),
   defaultMetaConfigId: z.string().trim().max(128).optional(),
@@ -46,6 +58,8 @@ const appSettingsPatchSchema = z.object({
       message: 'Graph API Version phải có dạng v26.0.'
     })
     .optional(),
+  defaultYoutubeClientId: z.string().trim().max(256).optional(),
+  defaultYoutubeClientSecret: z.string().trim().max(512).optional(),
   maxConcurrentUploads: z.number().int().min(1).max(5).optional()
 })
 const auditFilterSchema = z
@@ -59,13 +73,28 @@ const auditFilterSchema = z
   })
   .optional()
 
+export interface RegisterImportDeps {
+  connectMetaAccount?: typeof connectMetaAccount
+  connectYoutubeAccount?: typeof connectYoutubeAccount
+  secretCrypto?: SecretCrypto
+  readImport?: typeof readImport
+}
+
 export function registerImport(
   queue: ImportQueue,
   getWindow: () => BrowserWindow | null,
   trayAvailable: boolean,
   notifyPaused: () => void,
-  onResumeScheduler?: () => void
+  onResumeScheduler?: () => void,
+  deps?: RegisterImportDeps
 ): void {
+  const connectMeta = deps?.connectMetaAccount ?? connectMetaAccount
+  const connectYoutube = deps?.connectYoutubeAccount ?? connectYoutubeAccount
+  const secretCrypto: SecretCrypto = deps?.secretCrypto ?? {
+    canStore: canStoreCredentials,
+    encrypt: (raw: string) => safeStorage.encryptString(raw)
+  }
+  const readImportImpl = deps?.readImport ?? readImport
   let preview: ImportPreview | null = null
   let previewWorkbookDir: string | null = null
   let previewPreferredChannelId: string | undefined
@@ -105,21 +134,38 @@ export function registerImport(
       .parse(input)
     return queue.setChannelEnabled(channelId, enabled)
   })
-  register('appSettings', () => queue.appSettings(process.env))
+  register('setChannelYoutubeOptions', (_window, input) => {
+    const { channelId, options } = z
+      .object({
+        channelId: z.string().trim().min(1).max(128),
+        options: youtubeOptionsSchema
+      })
+      .parse(input)
+    return queue.setChannelYoutubeOptions(channelId, options)
+  })
+  register('appSettings', () => queue.appSettings(process.env, secretCrypto))
   register('updateAppSettings', (_window, input) =>
-    queue.updateAppSettings(appSettingsPatchSchema.parse(input))
+    queue.updateAppSettings(appSettingsPatchSchema.parse(input), secretCrypto)
   )
   register('auditEvents', (_window, input) => queue.listAuditEvents(auditFilterSchema.parse(input)))
   register('queue', () => queue.list())
   register('updateScheduled', (_window, input) => {
-    const { id, caption, comment } = z
+    const { id, title, description, tags, caption, comment } = z
       .object({
         id: z.number().int().positive(),
-        caption: z.string().max(10_000),
+        title: z.string().max(10_000).optional(),
+        description: z.string().max(10_000).optional(),
+        tags: z.union([z.string().max(10_000), z.array(z.string().max(500)).max(500)]).optional(),
+        caption: z.string().max(10_000).optional(),
         comment: z.string().max(10_000)
       })
+      .refine(
+        (data) =>
+          data.title !== undefined || data.description !== undefined || data.caption !== undefined,
+        { message: 'Thiếu nội dung cập nhật.' }
+      )
       .parse(input)
-    return queue.updateScheduledItem(id, { caption, comment })
+    return queue.updateScheduledItem(id, { title, description, tags, caption, comment })
   })
   register('unlockScheduled', (_window, input) =>
     queue.unlockScheduledItem(z.number().int().positive().parse(input))
@@ -187,8 +233,8 @@ export function registerImport(
   })
   register('setScheduler', (_window, input) => {
     const enabled = z.boolean().parse(input)
-    if (enabled && (!canStoreCredentials() || !queue.connectedChannels())) {
-      throw new Error('Kết nối lại Meta để cấp quyền đăng bài trước khi bật lịch.')
+    if (enabled && (!secretCrypto.canStore() || !queue.connectedChannels())) {
+      throw new Error('Kết nối lại tài khoản để cấp quyền đăng bài trước khi bật lịch.')
     }
     const wasEnabled = queue.schedulerEnabled()
     queue.setSchedulerEnabled(enabled)
@@ -203,29 +249,58 @@ export function registerImport(
   })
   register('connect', () =>
     exclusive(async () => {
-      await connectMetaAccount(queue, { env: process.env })
+      await connectMeta(queue, { env: process.env })
       return queue.channels()
     })
   )
   register('connectAccount', (_window, input) => {
     const config = connectAccountConfigSchema.parse(input)
-    return exclusive(() => connectMetaAccount(queue, { config, env: process.env }))
+    return exclusive(() => connectMeta(queue, { config, env: process.env }))
+  })
+  register('connectYoutubeAccount', (_window, input) => {
+    const config = connectYoutubeConfigSchema.parse(input)
+    return exclusive(() =>
+      connectYoutube(queue, {
+        config,
+        env: process.env,
+        ...(deps?.secretCrypto
+          ? { canStore: deps.secretCrypto.canStore, encryptString: deps.secretCrypto.encrypt }
+          : {})
+      })
+    )
   })
   register('reconnectConnection', (_window, input) => {
     const connectionId = connectionIdSchema.parse(input)
-    return exclusive(() => connectMetaAccount(queue, { connectionId, env: process.env }))
+    return exclusive(async () => {
+      const existing = queue.listConnections().find((item) => item.id === connectionId)
+      if (!existing) throw new Error('Không tìm thấy kết nối cần kết nối lại.')
+      const result =
+        existing.provider === 'youtube'
+          ? await connectYoutube(queue, {
+              connectionId,
+              env: process.env,
+              ...(deps?.secretCrypto
+                ? { canStore: deps.secretCrypto.canStore, encryptString: deps.secretCrypto.encrypt }
+                : {})
+            })
+          : await connectMeta(queue, { connectionId, env: process.env })
+      onResumeScheduler?.()
+      return result
+    })
   })
   register('disconnectConnection', (_window, input) => {
     const connectionId = connectionIdSchema.parse(input)
     const existing = queue.listConnections().find((item) => item.id === connectionId)
-    if (!existing) throw new Error('Không tìm thấy kết nối Meta.')
+    if (!existing) throw new Error('Không tìm thấy kết nối.')
     queue.disconnectConnection(connectionId)
+    const providerLabel = existing.provider === 'youtube' ? 'YouTube' : 'Meta'
+    const appLabel = existing.provider === 'youtube' ? 'Client ID' : 'App'
     queue.recordAudit({
       level: 'info',
       category: 'auth',
       connectionId,
-      summary: `Ngắt kết nối tài khoản Meta: ${existing.name}`,
-      detail: `App ${existing.appId}`
+      summary: `Ngắt kết nối tài khoản ${providerLabel}: ${existing.name}`,
+      detail: `${appLabel} ${existing.appId}`
     })
   })
   register('preview', (window, input) =>
@@ -249,7 +324,7 @@ export function registerImport(
         properties: ['openDirectory']
       })
       if (folder.canceled) return null
-      const rows = await readImport(workbook.filePaths[0], folder.filePaths[0])
+      const rows = await readImportImpl(workbook.filePaths[0], folder.filePaths[0])
       preview = { id: randomUUID(), rows }
       previewWorkbookDir = dirname(workbook.filePaths[0])
       previewPreferredChannelId = preferredChannelId
@@ -265,19 +340,42 @@ export function registerImport(
         throw new Error('Một dòng đã được chọn nhiều lần.')
       const rows = preview.rows.filter((row) => assignments.has(row.rowNumber))
       if (rows.length !== assignments.size) throw new Error('Có dòng không thuộc bản xem trước.')
+      const channelById = new Map(queue.channels().map((channel) => [channel.id, channel]))
       const entries: Parameters<ImportQueue['add']>[1] = []
       for (const row of rows) {
         if (row.error || !row.videoPath) throw new Error(`Dòng ${row.rowNumber} có lỗi.`)
-        if (row.warning && !request.acceptWarnings)
+        const channelIds = assignments.get(row.rowNumber)!
+        const platforms = channelIds.map((channelId) => {
+          const channel = channelById.get(channelId)
+          if (!channel) throw new Error('Kênh đã chọn không tồn tại.')
+          return channel.platform
+        })
+        const platformCheck = validateContentForPlatforms(
+          {
+            title: row.title ?? '',
+            description: row.description ?? row.caption,
+            tags: row.tags ?? [],
+            legacyFormat: Boolean(row.legacyFormat)
+          },
+          platforms
+        )
+        if (platformCheck.error) {
+          throw new Error(`Dòng ${row.rowNumber}: ${platformCheck.error}`)
+        }
+        if ((row.warning || platformCheck.warning) && !request.acceptWarnings) {
           throw new Error('Cần xác nhận các cảnh báo video.')
+        }
         const video = await stat(row.videoPath).catch(() => null)
         if (!video?.isFile())
           throw new Error(`Video của dòng ${row.rowNumber} không còn ở đường dẫn đã chọn.`)
         entries.push({
           videoPath: row.videoPath,
+          title: row.title,
+          description: row.description,
+          tags: row.tags,
           caption: row.caption,
           comment: row.comment,
-          channelIds: assignments.get(row.rowNumber)!
+          channelIds
         })
       }
       const count = queue.add(request.id, entries)

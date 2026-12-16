@@ -1,6 +1,8 @@
 import { stat } from 'node:fs/promises'
 import { safeStorage } from 'electron'
 import { z } from 'zod'
+import { composeMetaCaption } from '../../shared/contentFormat'
+import type { QueueItem } from '../../shared/importTypes'
 import { FacebookAdapter } from '../meta/facebookAdapter'
 import { GraphClient } from '../meta/graphClient'
 import { InstagramAdapter } from '../meta/instagramAdapter'
@@ -60,8 +62,14 @@ export function metaPublisher(
     const facebook = new FacebookAdapter(client)
     return {
       async publish(item) {
-        await assertVideo(item.videoPath)
-        return (await facebook.publishReel({ ...item, pageId: targetId })).remotePostId
+        await assertVideoFile(item.videoPath)
+        return (
+          await facebook.publishReel({
+            ...item,
+            caption: resolveMetaCaption(item),
+            pageId: targetId
+          })
+        ).remotePostId
       },
       async comment(postId, message) {
         return (await facebook.publishComment(postId, message, targetId)).remoteCommentId
@@ -79,8 +87,14 @@ export function metaPublisher(
   return {
     resume: (containerId) => instagram.resumeReel(targetId, containerId),
     async publish(item) {
-      await assertVideo(item.videoPath)
-      return (await instagram.publishReel({ ...item, instagramAccountId: targetId })).remotePostId
+      await assertVideoFile(item.videoPath)
+      return (
+        await instagram.publishReel({
+          ...item,
+          caption: resolveMetaCaption(item),
+          instagramAccountId: targetId
+        })
+      ).remotePostId
     },
     async comment(postId, message) {
       return (await comments.publishComment(postId, message)).remoteCommentId
@@ -88,7 +102,17 @@ export function metaPublisher(
   }
 }
 
-async function assertVideo(path: string): Promise<void> {
+function resolveMetaCaption(
+  item: Pick<QueueItem, 'title' | 'description' | 'tags' | 'caption'>
+): string {
+  return (
+    composeMetaCaption({ title: item.title, description: item.description, tags: item.tags }) ||
+    item.caption
+  )
+}
+
+/** Verifies that the queued video file exists on disk before initiating an upload. */
+export async function assertVideoFile(path: string): Promise<void> {
   if (!(await stat(path).catch(() => null))?.isFile()) {
     throw new Error('Không tìm thấy file video ở đường dẫn đã lưu.')
   }

@@ -11,18 +11,21 @@ export function createDesktopNotifier(
     const body = {
       rescheduled: () =>
         event.kind === 'rescheduled' ? `Đã chuyển ${event.count} bài lỡ giờ sang lịch mới.` : '',
-      reconnect: () =>
-        event.kind === 'reconnect' && event.connectionName
-          ? `Tài khoản "${event.connectionName}" cần kết nối lại Meta. Mở app để kiểm tra.`
-          : 'Một kênh cần cập nhật kết nối Meta. Mở app để kiểm tra.',
-      publication_failed: () => 'Một Reel cần kiểm tra. Mở hàng đợi để xem chi tiết.',
+      reconnect: () => {
+        if (event.kind !== 'reconnect') return ''
+        const provider = event.channelId.startsWith('youtube:') ? 'YouTube' : 'Meta'
+        return event.connectionName
+          ? `Tài khoản "${event.connectionName}" cần kết nối lại ${provider}. Mở app để kiểm tra.`
+          : `Một kênh cần cập nhật kết nối ${provider}. Mở app để kiểm tra.`
+      },
+      publication_failed: () => 'Một bài đăng cần kiểm tra. Mở hàng đợi để xem chi tiết.',
       comment_failed: () => 'Bình luận chưa gửi được. Mở hàng đợi để thử lại.',
       missing_video: () => 'Video của một bài không còn ở đường dẫn đã lưu.',
       paused: () => 'Tự động đăng đã tạm dừng.'
     }[event.kind]()
 
     try {
-      const toast = new Notification({ title: 'Lịch đăng Reel', body, silent: true })
+      const toast = new Notification({ title: 'Lịch đăng video', body, silent: true })
       pending.add(toast)
       const release = (): void => {
         pending.delete(toast)

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, powerMonitor } from 'electron'
+import { app, BrowserWindow, powerMonitor, safeStorage } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMainWindowOptions } from './window/createMainWindow'
@@ -9,7 +9,8 @@ import { shouldHideWorkspace, shouldQuitWhenAllWindowsClosed } from './runtimeMo
 import { ImportQueue } from './import/importQueue'
 import { registerImport } from './import/registerImport'
 import { Scheduler } from './scheduler/scheduler'
-import { metaPublisher } from './scheduler/metaPublisher'
+import { canStoreCredentials } from './scheduler/metaPublisher'
+import { publishDispatcher } from './scheduler/publishDispatcher'
 import { createWorkspaceTray } from './tray'
 import { createDesktopNotifier } from './desktopNotifications'
 import { shouldOpenWorkspace } from './desktopOperations'
@@ -102,8 +103,12 @@ app.whenReady().then(async () => {
   const userConfig = join(userDataDir, '.env')
   if (existsSync(userConfig)) process.loadEnvFile(userConfig)
   else if (!app.isPackaged && existsSync('.env')) process.loadEnvFile('.env')
+  const secretCrypto = {
+    canStore: canStoreCredentials,
+    encrypt: (raw: string): Buffer => safeStorage.encryptString(raw)
+  }
   const queue = new ImportQueue(join(userDataDir, 'import-queue.sqlite'))
-  queue.appSettings(process.env)
+  queue.appSettings(process.env, secretCrypto)
   let stopped = false
   let stopping = false
   const openWorkspace = (): void => {
@@ -117,13 +122,14 @@ app.whenReady().then(async () => {
   const tray = createWorkspaceTray(queue, openWorkspace, notifyPaused)
   shouldHideOnClose = () =>
     shouldHideWorkspace(Boolean(tray) && !stopping && queue.keepInTray(), stopping)
-  const scheduler = new Scheduler(queue, (id) => metaPublisher(queue, id), notify)
+  const scheduler = new Scheduler(queue, (id) => publishDispatcher(queue, id), notify)
   registerImport(
     queue,
     () => workspaceWindow,
     Boolean(tray),
     notifyPaused,
-    () => scheduler.onResume()
+    () => scheduler.onResume(),
+    { secretCrypto }
   )
   powerMonitor.on('resume', () => {
     if (!stopping) scheduler.onResume()

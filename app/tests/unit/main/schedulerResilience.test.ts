@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electronMock = vi.hoisted(() => ({
@@ -54,7 +57,9 @@ import { ImportQueue } from '../../../src/main/import/importQueue'
 import { registerImport } from '../../../src/main/import/registerImport'
 import { connectMetaAccount } from '../../../src/main/meta/connectAccount'
 import { MetaApiError } from '../../../src/main/meta/graphClient'
+import { publishDispatcher } from '../../../src/main/scheduler/publishDispatcher'
 import { Scheduler, type SchedulerEvent } from '../../../src/main/scheduler/scheduler'
+import { YouTubeApiError } from '../../../src/main/youtube/youtubeClient'
 
 function seedConnection(
   queue: ImportQueue,
@@ -1144,6 +1149,447 @@ describe('scheduler resilience', () => {
     } finally {
       dateNowSpy.mockRestore()
       queue.close()
+    }
+  })
+
+  it('isolates YouTube auth_expired to the affected connection while Meta connections continue running', async () => {
+    const queue = new ImportQueue(':memory:')
+    try {
+      queue.saveConnection(
+        {
+          id: 'youtube:UC1',
+          provider: 'youtube',
+          externalAccountId: 'UC1',
+          name: 'Kênh YouTube Một',
+          appId: 'yt-client-1',
+          configId: '',
+          graphVersion: 'v3',
+          grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+          declinedScopes: [],
+          channels: [{ id: 'youtube:UC1', name: 'YT Channel 1', platform: 'youtube' }]
+        },
+        new Map([['youtube:UC1', Buffer.from('enc:yt-creds')]]),
+        new Date('2026-12-10T00:00:00Z')
+      )
+      seedConnection(queue, {
+        metaUserId: 'u2',
+        name: 'Meta Account',
+        channels: [{ id: 'facebook:202', name: 'FB Page 202', platform: 'facebook' }]
+      })
+      queue.add(
+        'yt-auth-iso',
+        [
+          {
+            channelIds: ['youtube:UC1'],
+            videoPath: 'short.mp4',
+            title: 'YT Short',
+            description: 'Desc',
+            tags: ['shorts'],
+            comment: ''
+          },
+          {
+            channelIds: ['facebook:202'],
+            videoPath: 'reel.mp4',
+            title: 'FB Title',
+            description: 'FB Desc',
+            tags: ['fb'],
+            comment: ''
+          }
+        ],
+        new Date('2026-12-11T00:00:00Z')
+      )
+      queue.updateAppSettings({ maxConcurrentUploads: 5 })
+      queue.setSchedulerEnabled(true)
+
+      const events: SchedulerEvent[] = []
+      const desktopNotify = createDesktopNotifier(
+        () => true,
+        () => undefined
+      )
+      const scheduler = new Scheduler(
+        queue,
+        (channelId) => ({
+          publish: async () => {
+            if (channelId === 'youtube:UC1') {
+              throw new YouTubeApiError(
+                'Google OAuth token refresh failed (400): invalid_grant refresh_token=yt-secret-tok',
+                {
+                  statusCode: 400,
+                  reason: 'invalid_grant',
+                  isAuthError: true,
+                  endpoint: 'https://oauth2.googleapis.com/token',
+                  secrets: ['yt-secret-tok']
+                }
+              )
+            }
+            return 'fb-post-202'
+          },
+          comment: async () => 'c-1'
+        }),
+        (event) => {
+          events.push(event)
+          desktopNotify(event)
+        }
+      )
+
+      await scheduler.tick(new Date('2026-12-11T02:00:00Z'))
+
+      const ytConn = queue.listConnections().find((c) => c.id === 'youtube:UC1')
+      expect(ytConn).toMatchObject({ status: 'reconnect_required' })
+      expect(ytConn?.lastError).not.toContain('yt-secret-tok')
+      expect(queue.listConnections().find((c) => c.id === 'meta:u2')?.status).toBe('active')
+
+      const ytItem = queue.list().find((i) => i.channelId === 'youtube:UC1')!
+      const fbItem = queue.list().find((i) => i.channelId === 'facebook:202')!
+      expect(ytItem).toMatchObject({
+        state: 'scheduled',
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null
+      })
+      expect(fbItem).toMatchObject({
+        state: 'completed',
+        remotePostId: 'fb-post-202'
+      })
+      expect(events).toEqual([
+        { kind: 'reconnect', channelId: 'youtube:UC1', connectionName: 'Kênh YouTube Một' }
+      ])
+      expect(electronMock.notifications[0]?.body).toContain('YouTube')
+
+      const ytAuthAudits = queue.listAuditEvents({ category: 'auth', connectionId: 'youtube:UC1' })
+      expect(ytAuthAudits).toHaveLength(1)
+      expect(ytAuthAudits[0].summary).toContain('Phiên YouTube hết hạn')
+    } finally {
+      queue.close()
+    }
+  })
+
+  it('stops immediately without retries on YouTube quotaExceeded and final-chunk ambiguous_publish', async () => {
+    const queue = new ImportQueue(':memory:')
+    try {
+      queue.saveConnection(
+        {
+          id: 'youtube:UC_QUOTA',
+          provider: 'youtube',
+          externalAccountId: 'UC_QUOTA',
+          name: 'YouTube Quota',
+          appId: 'yt-client-1',
+          configId: '',
+          graphVersion: 'v3',
+          grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+          declinedScopes: [],
+          channels: [{ id: 'youtube:UC_QUOTA', name: 'YT Quota', platform: 'youtube' }]
+        },
+        new Map([['youtube:UC_QUOTA', Buffer.from('enc:yt-1')]]),
+        new Date('2026-12-10T00:00:00Z')
+      )
+      queue.saveConnection(
+        {
+          id: 'youtube:UC_AMBIG',
+          provider: 'youtube',
+          externalAccountId: 'UC_AMBIG',
+          name: 'YouTube Ambiguous',
+          appId: 'yt-client-2',
+          configId: '',
+          graphVersion: 'v3',
+          grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+          declinedScopes: [],
+          channels: [{ id: 'youtube:UC_AMBIG', name: 'YT Ambiguous', platform: 'youtube' }]
+        },
+        new Map([['youtube:UC_AMBIG', Buffer.from('enc:yt-2')]]),
+        new Date('2026-12-10T00:00:00Z')
+      )
+      queue.add(
+        'yt-stop-cases',
+        [
+          {
+            channelIds: ['youtube:UC_QUOTA'],
+            videoPath: 'q.mp4',
+            title: 'Quota Short',
+            description: 'Desc',
+            tags: [],
+            comment: ''
+          },
+          {
+            channelIds: ['youtube:UC_AMBIG'],
+            videoPath: 'a.mp4',
+            title: 'Ambig Short',
+            description: 'Desc',
+            tags: [],
+            comment: ''
+          }
+        ],
+        new Date('2026-12-11T00:00:00Z')
+      )
+      queue.updateAppSettings({ maxConcurrentUploads: 5 })
+      queue.setSchedulerEnabled(true)
+
+      const publishQuota = vi.fn(async () => {
+        throw new YouTubeApiError('Quota exceeded', {
+          statusCode: 403,
+          reason: 'quotaExceeded',
+          isQuotaError: true,
+          endpoint: 'https://www.googleapis.com/upload/youtube/v3/videos'
+        })
+      })
+      const publishAmbig = vi.fn(async () => {
+        throw new YouTubeApiError('Final chunk transport failure', {
+          isTransient: false,
+          ambiguousPublish: true,
+          endpoint: 'https://upload.example.com/resumable'
+        })
+      })
+      const events: SchedulerEvent[] = []
+      const scheduler = new Scheduler(
+        queue,
+        (channelId) => ({
+          publish: channelId === 'youtube:UC_QUOTA' ? publishQuota : publishAmbig,
+          comment: vi.fn()
+        }),
+        (event) => events.push(event)
+      )
+
+      await scheduler.tick(new Date('2026-12-11T02:00:00Z'))
+      await scheduler.tick(new Date('2026-12-11T02:05:00Z'))
+
+      expect(publishQuota).toHaveBeenCalledTimes(1)
+      expect(publishAmbig).toHaveBeenCalledTimes(1)
+
+      const quotaItem = queue.list().find((i) => i.channelId === 'youtube:UC_QUOTA')!
+      const ambigItem = queue.list().find((i) => i.channelId === 'youtube:UC_AMBIG')!
+      expect(quotaItem).toMatchObject({
+        state: 'review',
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null,
+        error: 'Đã chạm hạn mức YouTube API trong ngày. Thử lại sau khi reset quota.'
+      })
+      expect(ambigItem).toMatchObject({
+        state: 'review',
+        retryCount: 0,
+        nextRetryAt: null,
+        retryStage: null,
+        error: 'Final chunk transport failure'
+      })
+      expect(events).toHaveLength(2)
+      expect(events).toEqual(
+        expect.arrayContaining([
+          { kind: 'publication_failed', itemId: quotaItem.id },
+          { kind: 'publication_failed', itemId: ambigItem.id }
+        ])
+      )
+      const ambigAudit = queue.listAuditEvents({
+        category: 'publish',
+        queueItemId: ambigItem.id
+      })[0]
+      expect(ambigAudit.summary).toContain('YouTube')
+    } finally {
+      queue.close()
+    }
+  })
+
+  it('dispatches YouTube and Meta jobs via publishDispatcher, refreshes expired YouTube tokens, and composes Meta captions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'handle-tt-dispatcher-'))
+    const videoPath = join(dir, 'clip.mp4')
+    await writeFile(videoPath, Buffer.alloc(1024, 5))
+
+    const queue = new ImportQueue(':memory:')
+    const originalFetch = globalThis.fetch
+
+    try {
+      queue.saveConnection(
+        {
+          id: 'youtube:UC_DISP',
+          provider: 'youtube',
+          externalAccountId: 'UC_DISP',
+          name: 'YouTube Dispatch',
+          appId: 'yt-client-1',
+          configId: '',
+          graphVersion: 'v3',
+          grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+          declinedScopes: [],
+          channels: [
+            {
+              id: 'youtube:UC_DISP',
+              name: 'YT Dispatch Channel',
+              platform: 'youtube',
+              youtubePrivacy: 'unlisted',
+              youtubeMadeForKids: true
+            }
+          ]
+        },
+        new Map([
+          [
+            'youtube:UC_DISP',
+            Buffer.from(
+              `enc:${JSON.stringify({
+                provider: 'youtube',
+                clientId: 'yt-client-1',
+                clientSecret: 'yt-secret-1',
+                accessToken: 'yt-access-expired',
+                refreshToken: 'yt-refresh-1',
+                expiresAt: '2026-12-11T01:00:00.000Z'
+              })}`,
+              'utf8'
+            )
+          ]
+        ]),
+        new Date('2026-12-10T00:00:00Z')
+      )
+      queue.saveConnection(
+        {
+          id: 'meta:u1',
+          provider: 'meta',
+          externalAccountId: 'u1',
+          name: 'Meta Dispatch',
+          appId: 'app-1',
+          configId: 'cfg-1',
+          graphVersion: 'v26.0',
+          grantedScopes: ['pages_manage_posts'],
+          declinedScopes: [],
+          channels: [{ id: 'facebook:999', name: 'FB Dispatch Page', platform: 'facebook' }]
+        },
+        new Map([
+          [
+            'facebook:999',
+            Buffer.from(
+              `enc:${JSON.stringify({
+                graphVersion: 'v26.0',
+                pageToken: 'fb-page-tok',
+                userToken: 'fb-user-tok'
+              })}`,
+              'utf8'
+            )
+          ]
+        ]),
+        new Date('2026-12-10T00:00:00Z')
+      )
+
+      queue.add(
+        'dispatch-batch',
+        [
+          {
+            channelIds: ['youtube:UC_DISP', 'facebook:999'],
+            videoPath,
+            title: 'Short Title',
+            description: 'Short description',
+            tags: ['gia dung', 'review'],
+            comment: 'First comment'
+          }
+        ],
+        new Date('2026-12-11T00:00:00Z')
+      )
+      queue.setSchedulerEnabled(true)
+
+      let ytSnippetPayload: Record<string, unknown> | null = null
+      let ytStatusPayload: Record<string, unknown> | null = null
+      let fbFinishDescription = ''
+
+      globalThis.fetch = async (input, init) => {
+        const url = input.toString()
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return Response.json({
+            access_token: 'yt-access-refreshed',
+            expires_in: 3600
+          })
+        }
+        if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
+          const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+            snippet: Record<string, unknown>
+            status: Record<string, unknown>
+          }
+          ytSnippetPayload = parsed.snippet
+          ytStatusPayload = parsed.status
+          return new Response(null, {
+            status: 200,
+            headers: { Location: 'https://upload.example.com/yt-sess-1' }
+          })
+        }
+        if (url === 'https://upload.example.com/yt-sess-1') {
+          return Response.json({ id: 'yt-short-123' }, { status: 200 })
+        }
+        if (url.startsWith('https://www.googleapis.com/youtube/v3/commentThreads')) {
+          return Response.json({ id: 'yt-comment-123' })
+        }
+        if (url.includes('/999/video_reels')) {
+          if (url.includes('upload_phase=start')) {
+            return Response.json({
+              video_id: 'fb-vid-1',
+              upload_url: 'https://rupload.facebook.com/fb-upload/1'
+            })
+          }
+          const bodyStr = init?.body instanceof URLSearchParams ? init.body.toString() : ''
+          const params = new URLSearchParams(bodyStr)
+          fbFinishDescription = params.get('description') ?? ''
+          return Response.json({ success: true, post_id: 'fb-post-999' })
+        }
+        if (url === 'https://rupload.facebook.com/fb-upload/1') {
+          return Response.json({ success: true })
+        }
+        if (url.includes('/fb-vid-1')) {
+          return Response.json({ status: { video_status: 'published' } })
+        }
+        if (url.includes('/comments')) {
+          return Response.json({ id: 'fb-comment-999' })
+        }
+        return Response.json({}, { status: 404 })
+      }
+
+      const scheduler = new Scheduler(queue, (id) => publishDispatcher(queue, id))
+      await scheduler.tick(new Date('2026-12-11T02:00:00Z'))
+
+      const ytItem = queue.list().find((i) => i.channelId === 'youtube:UC_DISP')!
+      const fbItem = queue.list().find((i) => i.channelId === 'facebook:999')!
+      expect(ytItem).toMatchObject({
+        state: 'completed',
+        remotePostId: 'yt-short-123',
+        remoteCommentId: 'yt-comment-123'
+      })
+      expect(fbItem).toMatchObject({
+        state: 'completed',
+        remotePostId: 'fb-post-999',
+        remoteCommentId: 'fb-comment-999'
+      })
+      expect(ytSnippetPayload).toMatchObject({
+        title: 'Short Title',
+        description: 'Short description',
+        tags: ['gia dung', 'review']
+      })
+      expect(ytStatusPayload).toEqual({
+        privacyStatus: 'unlisted',
+        selfDeclaredMadeForKids: true
+      })
+      expect(fbFinishDescription).toBe('Short Title\n\nShort description\n\n#giadung #review')
+
+      const updatedCredsRaw = queue.credentials('youtube:UC_DISP')!.toString('utf8')
+      expect(updatedCredsRaw).toContain('yt-access-refreshed')
+
+      // Legacy 3-column item (empty title, populated description/caption) derives YouTube title from first line
+      queue.add(
+        'dispatch-legacy-yt',
+        [
+          {
+            channelIds: ['youtube:UC_DISP'],
+            videoPath,
+            caption: 'Derived First Line\nSecond line details',
+            comment: ''
+          }
+        ],
+        new Date('2026-12-11T00:00:00Z')
+      )
+      await scheduler.tick(new Date('2026-12-11T05:00:00Z'))
+      expect(ytSnippetPayload).toMatchObject({
+        title: 'Derived First Line',
+        description: 'Derived First Line\nSecond line details'
+      })
+
+      expect(publishDispatcher(queue, 'youtube:missing')).toBeNull()
+      queue.setChannelEnabled('youtube:UC_DISP', false)
+      expect(publishDispatcher(queue, 'youtube:UC_DISP')).toBeNull()
+    } finally {
+      globalThis.fetch = originalFetch
+      queue.close()
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

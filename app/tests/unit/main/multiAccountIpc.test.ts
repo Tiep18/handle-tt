@@ -1,13 +1,24 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ExcelJS from 'exceljs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { YoutubeOAuthCredentials } from '../../../src/main/youtube/youtubeOAuth'
 
 const electronState = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, input: unknown) => unknown>(),
   authorize:
     vi.fn<(request: { url: URL; redirectUri: string; expectedState: string }) => Promise<string>>(),
+  authorizeYoutube:
+    vi.fn<(opts: { clientId: string; clientSecret: string }) => Promise<YoutubeOAuthCredentials>>(),
+  showOpenDialog:
+    vi.fn<
+      (
+        window: unknown,
+        options: { defaultPath?: string; properties?: string[]; title?: string }
+      ) => Promise<{ canceled: boolean; filePaths: string[] }>
+    >(),
   encryptionAvailable: true
 }))
 
@@ -18,7 +29,7 @@ vi.mock('electron', () => ({
     setLoginItemSettings: () => undefined
   },
   dialog: {
-    showOpenDialog: async () => ({ canceled: true, filePaths: [] })
+    showOpenDialog: electronState.showOpenDialog
   },
   ipcMain: {
     handle: (channel: string, handler: (event: unknown, input: unknown) => unknown) => {
@@ -42,7 +53,13 @@ vi.mock('../../../src/main/meta/electronOAuthWindow', () => ({
   authorizeMetaInElectron: electronState.authorize
 }))
 
+vi.mock('../../../src/main/youtube/youtubeOAuth', () => ({
+  authorizeYoutubeInBrowser: electronState.authorizeYoutube,
+  sanitizeOAuthError: (error: unknown) => (error instanceof Error ? error.message : String(error))
+}))
+
 import { ImportQueue } from '../../../src/main/import/importQueue'
+import { readImport } from '../../../src/main/import/readImport'
 import { registerImport } from '../../../src/main/import/registerImport'
 import { connectMetaAccount } from '../../../src/main/meta/connectAccount'
 import { metaPublisher } from '../../../src/main/scheduler/metaPublisher'
@@ -105,6 +122,9 @@ describe('multi-account Meta auth orchestration and IPC', () => {
   beforeEach(() => {
     electronState.handlers.clear()
     electronState.authorize.mockReset()
+    electronState.authorizeYoutube.mockReset()
+    electronState.showOpenDialog.mockReset()
+    electronState.showOpenDialog.mockResolvedValue({ canceled: true, filePaths: [] })
     electronState.encryptionAvailable = true
   })
 
@@ -514,6 +534,324 @@ describe('multi-account Meta auth orchestration and IPC', () => {
         queue.close()
       }
     } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('wires YouTube IPC handlers, encrypts defaultYoutubeClientSecret, routes reconnectConnection by provider, and validates save payloads', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'handle-tt-yt-ipc-'))
+    const queue = new ImportQueue(':memory:')
+    const fakeWindow = { webContents: { mainFrame: {} } }
+    const onResumeScheduler = vi.fn()
+    const invoke = async (name: string, input?: unknown): Promise<unknown> => {
+      const handler = electronState.handlers.get(`import:${name}`)
+      if (!handler) throw new Error(`Missing handler import:${name}`)
+      return handler(
+        { sender: fakeWindow.webContents, senderFrame: fakeWindow.webContents.mainFrame },
+        input
+      )
+    }
+
+    const originalFetch = globalThis.fetch
+    const metaFetch = createMetaFetch({
+      'meta-tok-1': {
+        id: 'user-1',
+        name: 'Alice Meta',
+        pages: [{ id: 'page-1', name: 'Alice Page', accessToken: 'page-tok-1' }]
+      }
+    })
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input.toString())
+      if (url.origin === 'https://www.googleapis.com' && url.pathname === '/youtube/v3/channels') {
+        const auth = new Headers(init?.headers).get('Authorization') ?? ''
+        if (auth === 'Bearer yt-tok-1' || auth === 'Bearer yt-tok-2') {
+          return Response.json({
+            items: [{ id: 'UC_YT_1', snippet: { title: 'Ken YouTube' } }]
+          })
+        }
+        if (auth === 'Bearer yt-custom-tok') {
+          return Response.json({
+            items: [{ id: 'UC_YT_CUSTOM', snippet: { title: 'Custom YT Channel' } }]
+          })
+        }
+        return Response.json({ error: { message: 'Invalid token' } }, { status: 401 })
+      }
+      return metaFetch(input, init)
+    }
+
+    try {
+      registerImport(
+        queue,
+        () => fakeWindow as never,
+        false,
+        () => undefined,
+        onResumeScheduler,
+        {
+          readImport: (workbookPath, directory) =>
+            readImport(workbookPath, directory, async () => null)
+        }
+      )
+
+      // 1. updateAppSettings encrypts defaultYoutubeClientSecret and never returns plaintext secret
+      const settingsWithSecret = (await invoke('updateAppSettings', {
+        defaultYoutubeClientId: 'yt-default-client',
+        defaultYoutubeClientSecret: 'yt-super-secret-value'
+      })) as Record<string, unknown>
+      expect(settingsWithSecret).toMatchObject({
+        defaultYoutubeClientId: 'yt-default-client',
+        hasDefaultYoutubeClientSecret: true
+      })
+      expect(JSON.stringify(settingsWithSecret)).not.toContain('yt-super-secret-value')
+      expect(JSON.stringify(await invoke('appSettings'))).not.toContain('yt-super-secret-value')
+      expect(queue.getAppSecret('defaultYoutubeClientSecret')).toEqual(
+        Buffer.from('enc:yt-super-secret-value', 'utf8')
+      )
+
+      // 2. connectYoutubeAccount connects a YouTube channel using default or custom credentials
+      electronState.authorizeYoutube.mockResolvedValueOnce({
+        accessToken: 'yt-tok-1',
+        refreshToken: 'yt-ref-1',
+        expiresAt: '2026-12-20T00:00:00.000Z',
+        grantedScopes: ['https://www.googleapis.com/auth/youtube.upload']
+      })
+      const ytConnected = (await invoke('connectYoutubeAccount')) as {
+        connection: { id: string; provider: string; status: string }
+        channels: Array<{ id: string; platform: string }>
+      }
+      expect(ytConnected.connection).toMatchObject({
+        id: 'youtube:UC_YT_1',
+        provider: 'youtube',
+        status: 'active'
+      })
+      expect(ytConnected.channels[0]).toMatchObject({
+        id: 'youtube:UC_YT_1',
+        platform: 'youtube'
+      })
+
+      // Connect Meta account too so we can test provider-dispatched reconnect & cross-platform save
+      electronState.authorize.mockResolvedValueOnce('meta-tok-1')
+      await invoke('connectAccount', {
+        appId: 'app-1',
+        configId: 'cfg-1',
+        graphVersion: 'v26.0'
+      })
+
+      // 3. setChannelYoutubeOptions validates YouTube channel and rejects non-YouTube channels
+      const updatedYtChannel = (await invoke('setChannelYoutubeOptions', {
+        channelId: 'youtube:UC_YT_1',
+        options: { privacyStatus: 'unlisted', madeForKids: true }
+      })) as { youtubePrivacy: string; youtubeMadeForKids: boolean }
+      expect(updatedYtChannel).toMatchObject({
+        youtubePrivacy: 'unlisted',
+        youtubeMadeForKids: true
+      })
+      await expect(
+        invoke('setChannelYoutubeOptions', {
+          channelId: 'facebook:page-1',
+          options: { privacyStatus: 'private', madeForKids: false }
+        })
+      ).rejects.toThrow(/YouTube/i)
+      await expect(
+        invoke('setChannelYoutubeOptions', {
+          channelId: 'youtube:UC_YT_1',
+          options: { privacyStatus: 'friends', madeForKids: false }
+        })
+      ).rejects.toThrow()
+
+      // 4. reconnectConnection routes by provider ('youtube' vs 'meta') and calls onResumeScheduler on success
+      await invoke('disconnectConnection', 'youtube:UC_YT_1')
+      expect(queue.listAuditEvents({ category: 'auth', limit: 1 })[0].summary).toContain('YouTube')
+
+      electronState.authorizeYoutube.mockRejectedValueOnce(new Error('OAuth cancelled'))
+      await expect(invoke('reconnectConnection', 'youtube:UC_YT_1')).rejects.toThrow(
+        'OAuth cancelled'
+      )
+      expect(onResumeScheduler).not.toHaveBeenCalled()
+
+      electronState.authorizeYoutube.mockResolvedValueOnce({
+        accessToken: 'yt-tok-2',
+        refreshToken: 'yt-ref-2',
+        expiresAt: '2026-12-21T00:00:00.000Z',
+        grantedScopes: ['https://www.googleapis.com/auth/youtube.upload']
+      })
+      const ytReconnected = (await invoke('reconnectConnection', 'youtube:UC_YT_1')) as {
+        connection: { id: string; provider: string; status: string }
+      }
+      expect(ytReconnected.connection).toMatchObject({
+        id: 'youtube:UC_YT_1',
+        provider: 'youtube',
+        status: 'active'
+      })
+      expect(onResumeScheduler).toHaveBeenCalledTimes(1)
+
+      electronState.authorize.mockResolvedValueOnce('meta-tok-1')
+      const metaReconnected = (await invoke('reconnectConnection', 'meta:user-1')) as {
+        connection: { id: string; provider: string; status: string }
+      }
+      expect(metaReconnected.connection).toMatchObject({
+        id: 'meta:user-1',
+        provider: 'meta',
+        status: 'active'
+      })
+      expect(onResumeScheduler).toHaveBeenCalledTimes(2)
+
+      // Clearing defaultYoutubeClientSecret removes secret cleanly
+      const clearedSettings = (await invoke('updateAppSettings', {
+        defaultYoutubeClientSecret: ''
+      })) as { hasDefaultYoutubeClientSecret: boolean }
+      expect(clearedSettings.hasDefaultYoutubeClientSecret).toBe(false)
+      expect(queue.hasAppSecret('defaultYoutubeClientSecret')).toBe(false)
+
+      // Custom config connectYoutubeAccount works even without defaultYoutubeClientSecret
+      electronState.authorizeYoutube.mockResolvedValueOnce({
+        accessToken: 'yt-custom-tok',
+        refreshToken: 'yt-custom-ref',
+        expiresAt: '2026-12-22T00:00:00.000Z',
+        grantedScopes: ['https://www.googleapis.com/auth/youtube.upload']
+      })
+      const customYt = (await invoke('connectYoutubeAccount', {
+        clientId: 'custom-yt-id',
+        clientSecret: 'custom-yt-secret'
+      })) as { connection: { id: string; appId: string; status: string } }
+      expect(customYt.connection).toMatchObject({
+        id: 'youtube:UC_YT_CUSTOM',
+        appId: 'custom-yt-id',
+        status: 'active'
+      })
+      expect(electronState.authorizeYoutube).toHaveBeenLastCalledWith({
+        clientId: 'custom-yt-id',
+        clientSecret: 'custom-yt-secret'
+      })
+      expect(queue.getAppSecret('youtubeClientSecret:youtube:UC_YT_CUSTOM')).toEqual(
+        Buffer.from('enc:custom-yt-secret', 'utf8')
+      )
+
+      // 5. save enforces server-side per-platform validation & legacy derived-title warnings
+      const videoFile = join(folder, 'clip.mp4')
+      await writeFile(videoFile, Buffer.from('0000ftypisom'))
+
+      const fiveColWb = new ExcelJS.Workbook()
+      const fiveColSheet = fiveColWb.addWorksheet('Shorts')
+      fiveColSheet.addRows([
+        ['video_filename', 'title', 'description', 'tag', 'comment'],
+        ['clip.mp4', '', 'Meta only description', 'tag1', 'FB comment'],
+        ['clip.mp4', 'Valid YT Title', 'd'.repeat(2300), 'shorts, review', 'YT comment']
+      ])
+      const fiveColPath = join(folder, 'five-col.xlsx')
+      await fiveColWb.xlsx.writeFile(fiveColPath)
+
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [fiveColPath] })
+        .mockResolvedValueOnce({ canceled: false, filePaths: [folder] })
+      const preview5 = (await invoke('preview')) as { id: string }
+
+      // Empty title cannot be saved to YouTube
+      await expect(
+        invoke('save', {
+          id: preview5.id,
+          acceptWarnings: true,
+          rows: [{ rowNumber: 2, channelIds: ['youtube:UC_YT_1'] }]
+        })
+      ).rejects.toThrow(/Tiêu đề YouTube/i)
+
+      // >2,200-char description cannot be saved to Facebook
+      await expect(
+        invoke('save', {
+          id: preview5.id,
+          acceptWarnings: true,
+          rows: [{ rowNumber: 3, channelIds: ['facebook:page-1'] }]
+        })
+      ).rejects.toThrow(/2\.200/)
+
+      // Valid row-to-platform assignments succeed and store 4 fields
+      const saved5Count = await invoke('save', {
+        id: preview5.id,
+        acceptWarnings: false,
+        rows: [
+          { rowNumber: 2, channelIds: ['facebook:page-1'] },
+          { rowNumber: 3, channelIds: ['youtube:UC_YT_1'] }
+        ]
+      })
+      expect(saved5Count).toBe(2)
+
+      const fbSaved = queue.list().find((i) => i.channelId === 'facebook:page-1')!
+      const ytSaved = queue.list().find((i) => i.channelId === 'youtube:UC_YT_1')!
+      expect(ytSaved).toMatchObject({
+        title: 'Valid YT Title',
+        description: 'd'.repeat(2300),
+        tags: ['shorts', 'review'],
+        comment: 'YT comment'
+      })
+
+      // 6. updateScheduled supports 4 fields with platform-specific validation
+      const ytEdited = (await invoke('updateScheduled', {
+        id: ytSaved.id,
+        title: 'Updated YT Title',
+        description: 'd'.repeat(2600),
+        tags: ['updated', 'yt'],
+        comment: 'Updated YT comment'
+      })) as { title: string; description: string; tags: string[]; comment: string }
+      expect(ytEdited).toMatchObject({
+        title: 'Updated YT Title',
+        description: 'd'.repeat(2600),
+        tags: ['updated', 'yt'],
+        comment: 'Updated YT comment'
+      })
+      await expect(
+        invoke('updateScheduled', {
+          id: fbSaved.id,
+          title: 'Too long for FB',
+          description: 'd'.repeat(2201),
+          tags: [],
+          comment: ''
+        })
+      ).rejects.toThrow(/2\.200/)
+
+      // Legacy 3-column workbook: Meta succeeds with acceptWarnings: false, YouTube requires acceptWarnings: true
+      const legacyWb = new ExcelJS.Workbook()
+      const legacySheet = legacyWb.addWorksheet('Legacy')
+      legacySheet.addRows([
+        ['video_filename', 'caption', 'comment'],
+        ['clip.mp4', 'Legacy derived title\nSecond line', 'Legacy comment']
+      ])
+      const legacyPath = join(folder, 'legacy.xlsx')
+      await legacyWb.xlsx.writeFile(legacyPath)
+
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [legacyPath] })
+        .mockResolvedValueOnce({ canceled: false, filePaths: [folder] })
+      const legacyPreview = (await invoke('preview')) as { id: string }
+
+      await expect(
+        invoke('save', {
+          id: legacyPreview.id,
+          acceptWarnings: false,
+          rows: [{ rowNumber: 2, channelIds: ['youtube:UC_YT_1'] }]
+        })
+      ).rejects.toThrow(/cảnh báo/i)
+
+      expect(
+        await invoke('save', {
+          id: legacyPreview.id,
+          acceptWarnings: false,
+          rows: [{ rowNumber: 2, channelIds: ['facebook:page-1'] }]
+        })
+      ).toBe(1)
+
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [legacyPath] })
+        .mockResolvedValueOnce({ canceled: false, filePaths: [folder] })
+      const legacyPreview2 = (await invoke('preview')) as { id: string }
+      expect(
+        await invoke('save', {
+          id: legacyPreview2.id,
+          acceptWarnings: true,
+          rows: [{ rowNumber: 2, channelIds: ['youtube:UC_YT_1'] }]
+        })
+      ).toBe(1)
+    } finally {
+      globalThis.fetch = originalFetch
+      queue.close()
       await rm(folder, { recursive: true, force: true })
     }
   })

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { MetaApiError } from '../../../src/main/meta/graphClient'
 import { classifyPublishError, retryDelayMs } from '../../../src/main/scheduler/errorClassifier'
+import { YouTubeApiError } from '../../../src/main/youtube/youtubeClient'
 
 it('classifies graphCode 190 and HTTP 401 as auth_expired', () => {
   const byGraphCode = new MetaApiError('Meta request failed (400) at /me: Token expired', {
@@ -136,4 +137,116 @@ it('computes 1m, 5m, 15m backoff schedule and honors longer Retry-After', () => 
   expect(retryDelayMs(4)).toBe(900_000)
   expect(retryDelayMs(1, 180)).toBe(180_000)
   expect(retryDelayMs(2, 30)).toBe(300_000)
+})
+
+it('classifies YouTubeApiError auth errors and HTTP 401 as auth_expired', () => {
+  const invalidGrant = new YouTubeApiError(
+    'Google OAuth token refresh failed (400): invalid_grant',
+    {
+      statusCode: 400,
+      reason: 'invalid_grant',
+      isAuthError: true,
+      endpoint: 'https://oauth2.googleapis.com/token'
+    }
+  )
+  const status401 = new YouTubeApiError('YouTube API request failed (401)', {
+    statusCode: 401,
+    endpoint: 'https://www.googleapis.com/youtube/v3/videos'
+  })
+
+  expect(classifyPublishError(invalidGrant, 'publish')).toEqual({
+    kind: 'auth_expired',
+    publicMessage: invalidGrant.message
+  })
+  expect(classifyPublishError(status401, 'comment')).toEqual({
+    kind: 'auth_expired',
+    publicMessage: 'YouTube API request failed (401)'
+  })
+})
+
+it('classifies YouTubeApiError ambiguousPublish at publish stage as ambiguous_publish and not at comment stage', () => {
+  const finalChunkDrop = new YouTubeApiError('YouTube transport failure on final chunk', {
+    isTransient: false,
+    ambiguousPublish: true,
+    endpoint: 'https://upload.example.com/resumable'
+  })
+  const transientCommentDrop = new YouTubeApiError('Comment transport drop', {
+    isTransient: true,
+    ambiguousPublish: true,
+    endpoint: 'https://www.googleapis.com/youtube/v3/commentThreads'
+  })
+
+  expect(classifyPublishError(finalChunkDrop, 'publish')).toEqual({
+    kind: 'ambiguous_publish',
+    publicMessage: 'YouTube transport failure on final chunk'
+  })
+  expect(classifyPublishError(finalChunkDrop, 'comment')).toEqual({
+    kind: 'permanent',
+    publicMessage: 'YouTube transport failure on final chunk'
+  })
+  expect(classifyPublishError(transientCommentDrop, 'comment')).toEqual({
+    kind: 'transient',
+    publicMessage: 'Comment transport drop'
+  })
+})
+
+it('classifies YouTube daily quota errors as permanent with Vietnamese quota message', () => {
+  for (const reason of ['quotaExceeded', 'dailyLimitExceeded', 'uploadLimitExceeded']) {
+    const quotaErr = new YouTubeApiError(`YouTube API request failed (403): ${reason}`, {
+      statusCode: 403,
+      reason,
+      isQuotaError: true,
+      endpoint: 'https://www.googleapis.com/upload/youtube/v3/videos'
+    })
+    expect(classifyPublishError(quotaErr, 'publish')).toEqual({
+      kind: 'permanent',
+      publicMessage: 'Đã chạm hạn mức YouTube API trong ngày. Thử lại sau khi reset quota.'
+    })
+  }
+})
+
+it('classifies YouTube 429, 503, and rateLimitExceeded as transient with retryAfterSec', () => {
+  const tooMany = new YouTubeApiError('YouTube API request failed (429)', {
+    statusCode: 429,
+    isTransient: true,
+    retryAfterSec: 95,
+    endpoint: 'https://www.googleapis.com/upload/youtube/v3/videos'
+  })
+  const backend = new YouTubeApiError('YouTube API request failed (503)', {
+    statusCode: 503,
+    isTransient: true,
+    endpoint: 'https://www.googleapis.com/upload/youtube/v3/videos'
+  })
+  const rateLimit = new YouTubeApiError('YouTube API request failed (403): rateLimitExceeded', {
+    statusCode: 403,
+    reason: 'rateLimitExceeded',
+    isTransient: true,
+    retryAfterSec: 45,
+    endpoint: 'https://www.googleapis.com/youtube/v3/commentThreads'
+  })
+  const commentsDisabled = new YouTubeApiError('Video đang tắt bình luận trên YouTube.', {
+    statusCode: 403,
+    reason: 'commentsDisabled',
+    isTransient: false,
+    endpoint: 'https://www.googleapis.com/youtube/v3/commentThreads'
+  })
+
+  expect(classifyPublishError(tooMany, 'publish')).toEqual({
+    kind: 'transient',
+    retryAfterSec: 95,
+    publicMessage: 'YouTube API request failed (429)'
+  })
+  expect(classifyPublishError(backend, 'publish')).toEqual({
+    kind: 'transient',
+    publicMessage: 'YouTube API request failed (503)'
+  })
+  expect(classifyPublishError(rateLimit, 'comment')).toEqual({
+    kind: 'transient',
+    retryAfterSec: 45,
+    publicMessage: 'YouTube API request failed (403): rateLimitExceeded'
+  })
+  expect(classifyPublishError(commentsDisabled, 'comment')).toEqual({
+    kind: 'permanent',
+    publicMessage: 'Video đang tắt bình luận trên YouTube.'
+  })
 })

@@ -1,27 +1,33 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { ImportApi } from '../shared/importTypes'
+import type { ImportApi, UpdateScheduledInput } from '../shared/importTypes'
 
 const api: ImportApi = {
   channels: () => ipcRenderer.invoke('import:channels'),
   connections: () => ipcRenderer.invoke('import:connections'),
   connect: () => ipcRenderer.invoke('import:connect'),
   connectAccount: (config) => ipcRenderer.invoke('import:connectAccount', config),
+  connectYoutubeAccount: (config) => ipcRenderer.invoke('import:connectYoutubeAccount', config),
   reconnectConnection: (connectionId) =>
     ipcRenderer.invoke('import:reconnectConnection', connectionId),
   disconnectConnection: (connectionId) =>
     ipcRenderer.invoke('import:disconnectConnection', connectionId),
   setChannelEnabled: (channelId, enabled) =>
     ipcRenderer.invoke('import:setChannelEnabled', { channelId, enabled }),
+  setChannelYoutubeOptions: (channelId, options) =>
+    ipcRenderer.invoke('import:setChannelYoutubeOptions', { channelId, options }),
   appSettings: () => ipcRenderer.invoke('import:appSettings'),
   updateAppSettings: (patch) => ipcRenderer.invoke('import:updateAppSettings', patch),
   auditEvents: (filter) => ipcRenderer.invoke('import:auditEvents', filter),
   preview: (preferredChannelId) => ipcRenderer.invoke('import:preview', preferredChannelId),
   save: (input) => ipcRenderer.invoke('import:save', input),
   queue: () => ipcRenderer.invoke('import:queue'),
-  updateScheduled: (id, input) =>
+  updateScheduled: (id, input: UpdateScheduledInput) =>
     ipcRenderer.invoke('import:updateScheduled', {
       id,
-      caption: input.caption,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+      ...(input.caption !== undefined ? { caption: input.caption } : {}),
       comment: input.comment
     }),
   unlockScheduled: (id) => ipcRenderer.invoke('import:unlockScheduled', id),
