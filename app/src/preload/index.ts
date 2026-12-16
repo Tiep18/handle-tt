@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { ImportApi, UpdateScheduledInput } from '../shared/importTypes'
 
 const api: ImportApi = {
@@ -19,6 +19,11 @@ const api: ImportApi = {
   updateAppSettings: (patch) => ipcRenderer.invoke('import:updateAppSettings', patch),
   auditEvents: (filter) => ipcRenderer.invoke('import:auditEvents', filter),
   preview: (preferredChannelId) => ipcRenderer.invoke('import:preview', preferredChannelId),
+  previewFile: (file, preferredChannelId) =>
+    ipcRenderer.invoke('import:previewPath', {
+      filePath: webUtils.getPathForFile(file as Parameters<typeof webUtils.getPathForFile>[0]),
+      preferredChannelId
+    }),
   save: (input) => ipcRenderer.invoke('import:save', input),
   queue: () => ipcRenderer.invoke('import:queue'),
   updateScheduled: (id, input: UpdateScheduledInput) =>

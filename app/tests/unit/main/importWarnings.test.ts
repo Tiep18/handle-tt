@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Channel } from '../../../src/shared/importTypes'
 import {
+  findDuplicateChannelRows,
   findSamePlatformMultiChannelRows,
   hasInstagramLinkWarning,
   hasYoutubeLinkWarning
@@ -245,5 +246,59 @@ describe('importWarnings', () => {
     expect(
       findSamePlatformMultiChannelRows(rows, (row) => selectionByRow.get(row) ?? [], channels)
     ).toEqual([{ rowNumber: 3, platform: 'youtube', count: 2 }])
+  })
+
+  it('flags non-error rows whose selected channels overlap existingByChannel and skips error or non-overlapping rows', () => {
+    const channels = makeChannels()
+    const rows = [
+      {
+        rowNumber: 2,
+        filename: 'clip-01.mp4',
+        error: null,
+        existingByChannel: {
+          'facebook:1': 'completed' as const,
+          'instagram:1': 'scheduled' as const
+        }
+      },
+      {
+        rowNumber: 3,
+        filename: 'clip-02.mp4',
+        error: null,
+        existingByChannel: { 'facebook:1': 'review' as const }
+      },
+      {
+        rowNumber: 4,
+        filename: 'clip-03.mp4',
+        error: 'Missing file',
+        existingByChannel: { 'facebook:1': 'completed' as const }
+      },
+      {
+        rowNumber: 5,
+        filename: 'clip-04.mp4',
+        error: null
+      }
+    ]
+    const selectionByRow = new Map<number, string[]>([
+      [2, ['facebook:1', 'facebook:1', 'youtube:1']],
+      [3, ['instagram:1']],
+      [4, ['facebook:1']],
+      [5, ['facebook:1']]
+    ])
+
+    expect(
+      findDuplicateChannelRows(rows, (row) => selectionByRow.get(row) ?? [], channels)
+    ).toEqual([
+      {
+        rowNumber: 2,
+        filename: 'clip-01.mp4',
+        conflicts: [
+          {
+            channelId: 'facebook:1',
+            channelName: 'FB Page 1',
+            state: 'completed'
+          }
+        ]
+      }
+    ])
   })
 })

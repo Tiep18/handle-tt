@@ -5,7 +5,11 @@ import { dirname, join } from 'node:path'
 import { app, dialog, ipcMain, safeStorage, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { validateContentForPlatforms } from '../../shared/contentFormat'
-import { findSamePlatformMultiChannelRows } from '../../shared/importWarnings'
+import {
+  findDuplicateChannelRows,
+  findSamePlatformMultiChannelRows,
+  normalizeVideoBasename
+} from '../../shared/importWarnings'
 import { connectMetaAccount } from '../meta/connectAccount'
 import { connectYoutubeAccount } from '../youtube/connectYoutubeAccount'
 import type { ImportPreview, SchedulerSettings } from '../../shared/importTypes'
@@ -73,6 +77,10 @@ const auditFilterSchema = z
     limit: z.number().int().min(1).max(2000).optional()
   })
   .optional()
+const previewPathSchema = z.object({
+  filePath: z.string().trim().max(4096),
+  preferredChannelId: z.string().trim().min(1).max(128).optional()
+})
 
 export interface RegisterImportDeps {
   connectMetaAccount?: typeof connectMetaAccount
@@ -307,6 +315,42 @@ export function registerImport(
       detail: `${appLabel} ${existing.appId}`
     })
   })
+  async function buildPreview(
+    window: BrowserWindow,
+    workbookPath: string,
+    preferredChannelId: string | undefined,
+    autoUseSiblingVideos: boolean
+  ): Promise<ImportPreview | null> {
+    const workbookDir = dirname(workbookPath)
+    const siblingVideosDir = join(workbookDir, 'videos')
+    const siblingVideosStat = await stat(siblingVideosDir).catch(() => null)
+    const hasSiblingVideos = Boolean(siblingVideosStat?.isDirectory())
+
+    let videosDir: string
+    if (autoUseSiblingVideos && hasSiblingVideos) {
+      videosDir = siblingVideosDir
+    } else {
+      const folder = await dialog.showOpenDialog(window, {
+        title: 'Chọn thư mục chứa video',
+        defaultPath: hasSiblingVideos ? siblingVideosDir : workbookDir,
+        properties: ['openDirectory']
+      })
+      if (folder.canceled) return null
+      videosDir = folder.filePaths[0]
+    }
+
+    const rows = await readImportImpl(workbookPath, videosDir)
+    const existingByFilename = queue.findExistingByFilename(rows.map((row) => row.filename))
+    const enrichedRows = rows.map((row) => {
+      const existingByChannel = existingByFilename.get(normalizeVideoBasename(row.filename))
+      return existingByChannel ? { ...row, existingByChannel } : row
+    })
+    preview = { id: randomUUID(), rows: enrichedRows }
+    previewWorkbookDir = workbookDir
+    previewPreferredChannelId = preferredChannelId
+    return preview
+  }
+
   register('preview', (window, input) =>
     exclusive(async () => {
       const preferredChannelId = z.string().trim().min(1).max(128).optional().parse(input)
@@ -322,20 +366,21 @@ export function registerImport(
         filters: [{ name: 'Excel', extensions: ['xlsx'] }]
       })
       if (workbook.canceled) return null
-      const workbookDir = dirname(workbook.filePaths[0])
-      const siblingVideosDir = join(workbookDir, 'videos')
-      const videoDefaultPath = existsSync(siblingVideosDir) ? siblingVideosDir : workbookDir
-      const folder = await dialog.showOpenDialog(window, {
-        title: 'Chọn thư mục chứa video',
-        defaultPath: videoDefaultPath,
-        properties: ['openDirectory']
-      })
-      if (folder.canceled) return null
-      const rows = await readImportImpl(workbook.filePaths[0], folder.filePaths[0])
-      preview = { id: randomUUID(), rows }
-      previewWorkbookDir = workbookDir
-      previewPreferredChannelId = preferredChannelId
-      return preview
+      return await buildPreview(window, workbook.filePaths[0], preferredChannelId, false)
+    })
+  )
+  register('previewPath', (window, input) =>
+    exclusive(async () => {
+      const { filePath, preferredChannelId } = previewPathSchema.parse(input)
+      if (!filePath) throw new Error('Không đọc được đường dẫn file Excel.')
+      if (!filePath.toLowerCase().endsWith('.xlsx')) {
+        throw new Error('Chỉ hỗ trợ file Excel (.xlsx).')
+      }
+      const workbookStat = await stat(filePath).catch(() => null)
+      if (!workbookStat?.isFile()) {
+        throw new Error('Không tìm thấy file Excel đã chọn.')
+      }
+      return await buildPreview(window, filePath, preferredChannelId, true)
     })
   )
   register('save', (_window, input) =>
@@ -392,6 +437,14 @@ export function registerImport(
       )
       if (samePlatformRows.length > 0 && !request.acceptWarnings) {
         throw new Error('Cần xác nhận đăng cùng nội dung lên nhiều kênh cùng nền tảng.')
+      }
+      const duplicateRows = findDuplicateChannelRows(
+        rows,
+        (rowNumber) => assignments.get(rowNumber) ?? [],
+        channelById
+      )
+      if (duplicateRows.length > 0 && !request.acceptWarnings) {
+        throw new Error('Cần xác nhận đăng lại video đã có trên kênh.')
       }
       const count = queue.add(request.id, entries)
       const selectedChannelIds = new Set<string>()

@@ -844,12 +844,13 @@ describe('multi-account Meta auth orchestration and IPC', () => {
       })
 
       // Multi-channel same-platform save check (>= 2 FB or >= 2 YT requires acceptWarnings: true)
+      await writeFile(join(folder, 'clip-multi.mp4'), Buffer.from('0000ftypisom'))
       const samePlatformWb = new ExcelJS.Workbook()
       const samePlatformSheet = samePlatformWb.addWorksheet('Multi')
       samePlatformSheet.addRows([
         ['video_filename', 'title', 'description', 'tag', 'comment'],
         [
-          'clip.mp4',
+          'clip-multi.mp4',
           'Affiliate Short',
           'Xem link https://shop.example/desc',
           'deal',
@@ -920,11 +921,12 @@ describe('multi-account Meta auth orchestration and IPC', () => {
       ).toBe(4)
 
       // Legacy 3-column workbook: Meta succeeds with acceptWarnings: false, YouTube requires acceptWarnings: true
+      await writeFile(join(folder, 'clip-legacy.mp4'), Buffer.from('0000ftypisom'))
       const legacyWb = new ExcelJS.Workbook()
       const legacySheet = legacyWb.addWorksheet('Legacy')
       legacySheet.addRows([
         ['video_filename', 'caption', 'comment'],
-        ['clip.mp4', 'Legacy derived title\nSecond line', 'Legacy comment']
+        ['clip-legacy.mp4', 'Legacy derived title\nSecond line', 'Legacy comment']
       ])
       const legacyPath = join(folder, 'legacy.xlsx')
       await legacyWb.xlsx.writeFile(legacyPath)
@@ -988,6 +990,189 @@ describe('multi-account Meta auth orchestration and IPC', () => {
       )
     } finally {
       globalThis.fetch = originalFetch
+      queue.close()
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('handles import:previewPath sibling videos auto-detection, populates existingByChannel, and enforces duplicate confirmation on import:save', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'handle-tt-dup-drop-'))
+    const queue = new ImportQueue(':memory:')
+    const fakeWindow = { webContents: { mainFrame: {} } }
+    const invoke = async (name: string, input?: unknown): Promise<unknown> => {
+      const handler = electronState.handlers.get(`import:${name}`)
+      if (!handler) throw new Error(`Missing handler import:${name}`)
+      return handler(
+        { sender: fakeWindow.webContents, senderFrame: fakeWindow.webContents.mainFrame },
+        input
+      )
+    }
+
+    try {
+      queue.saveChannels([
+        { id: 'facebook:1', name: 'FB Page 1', platform: 'facebook' },
+        { id: 'instagram:1', name: 'IG Account 1', platform: 'instagram' }
+      ])
+      registerImport(
+        queue,
+        () => fakeWindow as never,
+        false,
+        () => undefined,
+        undefined,
+        {
+          readImport: (workbookPath, directory) =>
+            readImport(workbookPath, directory, async () => null)
+        }
+      )
+
+      // Seed existing queue item for clip-01.mp4 on facebook:1 (scheduled) and cancelled on instagram:1
+      queue.add(
+        'seed-dup',
+        [
+          {
+            channelIds: ['facebook:1', 'instagram:1'],
+            videoPath: join(folder, 'clip-01.mp4'),
+            caption: 'Already queued',
+            comment: ''
+          }
+        ],
+        new Date('2026-12-16T00:00:00.000Z')
+      )
+      const igSeeded = queue.list().find((item) => item.channelId === 'instagram:1')!
+      expect(queue.cancelScheduled(igSeeded.id)).toBe(true)
+
+      const txtPath = join(folder, 'notes.txt')
+      await writeFile(txtPath, 'not excel')
+      await expect(invoke('previewPath', { filePath: txtPath })).rejects.toThrow(/\.xlsx/i)
+      expect(electronState.showOpenDialog).not.toHaveBeenCalled()
+
+      await expect(
+        invoke('previewPath', { filePath: join(folder, 'missing.xlsx') })
+      ).rejects.toThrow(/Không tìm thấy/i)
+      expect(electronState.showOpenDialog).not.toHaveBeenCalled()
+
+      const noVideosDir = join(folder, 'no-videos')
+      await mkdir(noVideosDir, { recursive: true })
+      const externalVideosDir = join(folder, 'external-videos')
+      await mkdir(externalVideosDir, { recursive: true })
+      await writeFile(join(externalVideosDir, 'clip-01.mp4'), Buffer.from('0000ftypisom'))
+      await writeFile(join(externalVideosDir, 'clip-02.mp4'), Buffer.from('0000ftypisom'))
+
+      const wbNoSibling = new ExcelJS.Workbook()
+      wbNoSibling.addWorksheet('Shorts').addRows([
+        ['video_filename', 'title', 'description', 'tag', 'comment'],
+        ['Clip-01.mp4', 'Title 1', 'Desc 1', 'tag1', 'Cmt 1'],
+        ['clip-02.mp4', 'Title 2', 'Desc 2', 'tag2', 'Cmt 2']
+      ])
+      const wbNoSiblingPath = join(noVideosDir, 'import.xlsx')
+      await wbNoSibling.xlsx.writeFile(wbNoSiblingPath)
+
+      // Without sibling videos/, previewPath opens exactly 1 folder picker dialog
+      electronState.showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      await expect(
+        invoke('previewPath', { filePath: wbNoSiblingPath, preferredChannelId: 'facebook:1' })
+      ).resolves.toBeNull()
+      expect(electronState.showOpenDialog).toHaveBeenCalledTimes(1)
+      expect(electronState.showOpenDialog).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          defaultPath: noVideosDir,
+          properties: ['openDirectory']
+        })
+      )
+
+      electronState.showOpenDialog.mockClear()
+      electronState.showOpenDialog.mockResolvedValueOnce({
+        canceled: false,
+        filePaths: [externalVideosDir]
+      })
+      const manualFolderPreview = (await invoke('previewPath', {
+        filePath: wbNoSiblingPath,
+        preferredChannelId: 'facebook:1'
+      })) as {
+        id: string
+        rows: Array<{
+          rowNumber: number
+          filename: string
+          existingByChannel?: Record<string, string>
+        }>
+      }
+      expect(electronState.showOpenDialog).toHaveBeenCalledTimes(1)
+      expect(manualFolderPreview.rows[0].existingByChannel).toEqual({ 'facebook:1': 'scheduled' })
+      expect(manualFolderPreview.rows[1].existingByChannel).toBeUndefined()
+
+      // With sibling videos/, previewPath opens zero dialogs
+      const withVideosDir = join(folder, 'with-videos')
+      const siblingVideos = join(withVideosDir, 'videos')
+      await mkdir(siblingVideos, { recursive: true })
+      await writeFile(join(siblingVideos, 'clip-01.mp4'), Buffer.from('0000ftypisom'))
+      await writeFile(join(siblingVideos, 'clip-02.mp4'), Buffer.from('0000ftypisom'))
+      const wbWithSiblingPath = join(withVideosDir, 'BATCH.XLSX')
+      await wbNoSibling.xlsx.writeFile(wbWithSiblingPath)
+
+      electronState.showOpenDialog.mockClear()
+      const autoPreview = (await invoke('previewPath', {
+        filePath: wbWithSiblingPath,
+        preferredChannelId: 'facebook:1'
+      })) as {
+        id: string
+        rows: Array<{
+          rowNumber: number
+          filename: string
+          existingByChannel?: Record<string, string>
+        }>
+      }
+      expect(electronState.showOpenDialog).not.toHaveBeenCalled()
+      expect(autoPreview.rows[0].existingByChannel).toEqual({ 'facebook:1': 'scheduled' })
+      expect(autoPreview.rows[1].existingByChannel).toBeUndefined()
+
+      // import:preview also populates existingByChannel
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [wbWithSiblingPath] })
+        .mockResolvedValueOnce({ canceled: false, filePaths: [siblingVideos] })
+      const dialogPreview = (await invoke('preview', 'facebook:1')) as {
+        id: string
+        rows: Array<{
+          rowNumber: number
+          existingByChannel?: Record<string, string>
+        }>
+      }
+      expect(dialogPreview.rows[0].existingByChannel).toEqual({ 'facebook:1': 'scheduled' })
+      expect(dialogPreview.rows[1].existingByChannel).toBeUndefined()
+
+      // import:save rejects duplicate channel when acceptWarnings: false
+      await expect(
+        invoke('save', {
+          id: dialogPreview.id,
+          acceptWarnings: false,
+          rows: [{ rowNumber: 2, channelIds: ['facebook:1'] }]
+        })
+      ).rejects.toThrow('Cần xác nhận đăng lại video đã có trên kênh.')
+
+      // Non-duplicate channel (instagram:1 had only cancelled) succeeds with acceptWarnings: false
+      await expect(
+        invoke('save', {
+          id: dialogPreview.id,
+          acceptWarnings: false,
+          rows: [
+            { rowNumber: 2, channelIds: ['instagram:1'] },
+            { rowNumber: 3, channelIds: ['facebook:1'] }
+          ]
+        })
+      ).resolves.toBe(2)
+
+      // Re-up on duplicate channel succeeds when acceptWarnings: true
+      const reupPreview = (await invoke('previewPath', { filePath: wbWithSiblingPath })) as {
+        id: string
+      }
+      await expect(
+        invoke('save', {
+          id: reupPreview.id,
+          acceptWarnings: true,
+          rows: [{ rowNumber: 2, channelIds: ['facebook:1'] }]
+        })
+      ).resolves.toBe(1)
+    } finally {
       queue.close()
       await rm(folder, { recursive: true, force: true })
     }

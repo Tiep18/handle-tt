@@ -1,4 +1,11 @@
-import type { Channel, ChannelPlatform, ImportRow } from './importTypes'
+import type { Channel, ChannelPlatform, ImportRow, QueueState } from './importTypes'
+
+/** Normalizes a filename or path to its lowercase basename for duplicate matching. */
+export function normalizeVideoBasename(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  return (trimmed.split(/[\\/]/).at(-1) ?? '').trim().toLowerCase()
+}
 
 const urlPattern = /(?:https?:\/\/|www\.)\S+/i
 
@@ -52,6 +59,44 @@ export function findSamePlatformMultiChannelRows(
       if (count >= 2) {
         flagged.push({ rowNumber: row.rowNumber, platform, count })
       }
+    }
+  }
+  return flagged
+}
+
+export interface DuplicateChannelConflict {
+  channelId: string
+  channelName: string
+  state: QueueState
+}
+
+export interface DuplicateChannelRowWarning {
+  rowNumber: number
+  filename: string
+  conflicts: DuplicateChannelConflict[]
+}
+
+/** Flags non-error rows targeting channels that already have a non-cancelled entry for the same video filename. */
+export function findDuplicateChannelRows(
+  rows: Array<Pick<ImportRow, 'rowNumber' | 'filename' | 'error' | 'existingByChannel'>>,
+  selectedChannelsForRow: (rowNumber: number) => string[],
+  channelById: ReadonlyMap<string, Pick<Channel, 'id' | 'name'>>
+): DuplicateChannelRowWarning[] {
+  const flagged: DuplicateChannelRowWarning[] = []
+  for (const row of rows) {
+    if (row.error || !row.existingByChannel) continue
+    const conflicts: DuplicateChannelConflict[] = []
+    for (const channelId of new Set(selectedChannelsForRow(row.rowNumber))) {
+      const state = row.existingByChannel[channelId]
+      if (!state || state === 'cancelled') continue
+      conflicts.push({
+        channelId,
+        channelName: channelById.get(channelId)?.name ?? channelId,
+        state
+      })
+    }
+    if (conflicts.length > 0) {
+      flagged.push({ rowNumber: row.rowNumber, filename: row.filename, conflicts })
     }
   }
   return flagged

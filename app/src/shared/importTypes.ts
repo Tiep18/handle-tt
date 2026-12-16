@@ -145,6 +145,7 @@ export interface ImportRow {
   legacyFormat?: boolean
   error: string | null
   warning: string | null
+  existingByChannel?: Record<string, QueueState>
 }
 
 export interface ImportPreview {
@@ -234,6 +235,7 @@ export interface ImportApi {
   updateAppSettings(patch: AppSettingsPatch): Promise<AppSettings>
   auditEvents(filter?: AuditFilter): Promise<AuditEvent[]>
   preview(preferredChannelId?: string): Promise<ImportPreview | null>
+  previewFile?(file: File, preferredChannelId?: string): Promise<ImportPreview | null>
   save(input: {
     id: string
     acceptWarnings: boolean

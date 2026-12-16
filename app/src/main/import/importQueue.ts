@@ -6,6 +6,7 @@ import {
   validateContentForPlatform
 } from '../../shared/contentFormat'
 import { instagramUploadContainer } from '../../shared/importTypes'
+import { normalizeVideoBasename } from '../../shared/importWarnings'
 import type {
   AppSettings,
   AppSettingsPatch,
@@ -72,6 +73,19 @@ export const missedGraceMs = 60_000
 const maxConcurrentUploadsSchema = z.number().int().min(1).max(5)
 const graphVersionSchema = z.string().regex(/^v\d+\.\d+$/)
 const youtubePrivacySchema = z.enum(['public', 'unlisted', 'private'])
+
+const queueStatePriority: Record<QueueState, number> = {
+  completed: 4,
+  publishing: 3,
+  comment_pending: 3,
+  commenting: 3,
+  scheduled: 2,
+  retry_wait: 2,
+  review: 1,
+  comment_failed: 1,
+  comment_review: 1,
+  cancelled: 0
+}
 
 /** Redacts platform tokens, client secrets, and Authorization scheme payloads before persistence. */
 export function redactSecrets(text: string): string {
@@ -1665,6 +1679,36 @@ export class ImportQueue {
         )
         .run(to, sanitizedError, postId, commentId, id, from).changes === 1
     )
+  }
+
+  /** Returns non-cancelled queue states per channel keyed by lowercase video basename. */
+  findExistingByFilename(filenames: string[]): Map<string, Record<string, QueueState>> {
+    const targets = new Set(filenames.map(normalizeVideoBasename).filter(Boolean))
+    const byFilename = new Map<string, Record<string, QueueState>>()
+    if (targets.size === 0) return byFilename
+
+    const rows = this.db
+      .prepare(
+        `SELECT channelId, videoPath, state
+         FROM import_queue
+         WHERE state <> 'cancelled'`
+      )
+      .all() as Array<{ channelId: string; videoPath: string; state: QueueState }>
+
+    for (const row of rows) {
+      const basename = normalizeVideoBasename(row.videoPath)
+      if (!basename || !targets.has(basename)) continue
+      let channels = byFilename.get(basename)
+      if (!channels) {
+        channels = {}
+        byFilename.set(basename, channels)
+      }
+      const existing = channels[row.channelId]
+      if (!existing || queueStatePriority[row.state] > queueStatePriority[existing]) {
+        channels[row.channelId] = row.state
+      }
+    }
+    return byFilename
   }
 
   add(batchId: string, rows: AddQueueRowInput[], now = new Date()): number {

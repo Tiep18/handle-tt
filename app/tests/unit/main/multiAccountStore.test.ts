@@ -983,3 +983,94 @@ it('uses YouTube Studio recovery messages for YouTube rows in recoverInterrupted
     queue.close()
   }
 })
+
+it('finds existing queue states by case-insensitive video basename while ignoring cancelled items and resolving state precedence', () => {
+  const queue = new ImportQueue(':memory:')
+  try {
+    queue.saveChannels([
+      { id: 'facebook:1', name: 'FB 1', platform: 'facebook' },
+      { id: 'facebook:2', name: 'FB 2', platform: 'facebook' },
+      { id: 'instagram:1', name: 'IG 1', platform: 'instagram' },
+      { id: 'youtube:UC1', name: 'YT 1', platform: 'youtube' }
+    ])
+
+    const t0 = new Date('2026-12-11T00:00:00.000Z')
+    queue.add(
+      'dup-batch-1',
+      [
+        {
+          channelIds: ['facebook:1', 'facebook:2', 'instagram:1'],
+          videoPath: 'C:/videos/clip-01.mp4',
+          caption: 'First',
+          comment: ''
+        },
+        {
+          channelIds: ['youtube:UC1'],
+          videoPath: 'D:\\archive\\Only-Cancelled.mp4',
+          title: 'YT Cancelled',
+          description: 'Desc',
+          tags: ['shorts'],
+          comment: ''
+        }
+      ],
+      t0
+    )
+
+    const initialItems = queue.list()
+    const fb1First = initialItems.find(
+      (item) => item.channelId === 'facebook:1' && item.videoPath === 'C:/videos/clip-01.mp4'
+    )!
+    const fb2First = initialItems.find((item) => item.channelId === 'facebook:2')!
+    const ig1First = initialItems.find((item) => item.channelId === 'instagram:1')!
+    const ytCancelled = initialItems.find((item) => item.channelId === 'youtube:UC1')!
+
+    // facebook:1 -> completed (highest precedence)
+    expect(queue.claim(fb1First.id, 'scheduled')).toBe(true)
+    queue.recordReel(fb1First.id, 'post-1', false)
+
+    // facebook:2 -> review (lowest non-cancelled precedence)
+    expect(queue.claim(fb2First.id, 'scheduled')).toBe(true)
+    queue.fail(fb2First.id, 'publishing', 'Temporary failure')
+
+    // instagram:1 -> cancelled (must be ignored)
+    expect(queue.cancelScheduled(ig1First.id)).toBe(true)
+
+    // youtube:UC1 -> cancelled (must be ignored)
+    expect(queue.cancelScheduled(ytCancelled.id)).toBe(true)
+
+    // Add a second batch with the same filename in mixed casing and Windows backslashes
+    queue.add(
+      'dup-batch-2',
+      [
+        {
+          channelIds: ['facebook:1', 'facebook:2', 'instagram:1'],
+          videoPath: 'E:\\Exports\\CLIP-01.MP4',
+          caption: 'Second',
+          comment: ''
+        }
+      ],
+      new Date('2026-12-12T00:00:00.000Z')
+    )
+
+    const secondItems = queue.list().filter((item) => item.videoPath === 'E:\\Exports\\CLIP-01.MP4')
+    const fb1Second = secondItems.find((item) => item.channelId === 'facebook:1')!
+    const ig1Second = secondItems.find((item) => item.channelId === 'instagram:1')!
+    // facebook:1 has both completed (first) and scheduled (second) -> completed wins
+    expect(fb1Second.state).toBe('scheduled')
+    // instagram:1 has cancelled (first) and publishing (second) -> publishing wins over cancelled
+    expect(queue.claim(ig1Second.id, 'scheduled')).toBe(true)
+
+    const found = queue.findExistingByFilename(['Clip-01.mp4', 'new.mp4', 'only-cancelled.mp4'])
+    expect(found.size).toBe(1)
+    expect(found.get('clip-01.mp4')).toEqual({
+      'facebook:1': 'completed',
+      'facebook:2': 'scheduled',
+      'instagram:1': 'publishing'
+    })
+    expect(found.has('new.mp4')).toBe(false)
+    expect(found.has('only-cancelled.mp4')).toBe(false)
+    expect(queue.findExistingByFilename([]).size).toBe(0)
+  } finally {
+    queue.close()
+  }
+})
