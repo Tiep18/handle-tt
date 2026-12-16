@@ -55,14 +55,18 @@ export type ChannelInput = Pick<Channel, 'id' | 'name' | 'platform'> &
 export interface SaveConnectionChannelInput {
   id: string
   name: string
-  platform: 'facebook' | 'instagram'
+  platform: ChannelPlatform
   linkedPageId?: string | null
   enabled?: boolean
+  youtubePrivacy?: YouTubePrivacyStatus
+  youtubeMadeForKids?: boolean
 }
 
 export interface SaveConnectionInput {
   id?: string
-  metaUserId: string
+  provider?: PlatformProvider
+  externalAccountId?: string
+  metaUserId?: string
   name: string
   appId: string
   configId: string
@@ -73,7 +77,7 @@ export interface SaveConnectionInput {
 }
 
 export interface SaveConnectionResult {
-  connection: MetaConnectionSummary
+  connection: PlatformConnectionSummary
   channels: Channel[]
   reassignedChannelIds: string[]
 }

@@ -132,6 +132,145 @@ describe('queue waiting-item controls, bulk schedules, and lastImportDir', () =>
     }
   })
 
+  it('updateScheduledItem updates title, description, tags, comment and validates differently for facebook vs youtube', () => {
+    const queue = new ImportQueue(':memory:')
+    try {
+      seedChannels(queue)
+      queue.saveConnection(
+        {
+          provider: 'youtube',
+          externalAccountId: 'UC-yt-1',
+          name: 'YouTube One',
+          appId: 'yt-client-1',
+          configId: '',
+          graphVersion: 'v3',
+          grantedScopes: [],
+          declinedScopes: [],
+          channels: [{ id: 'youtube:UC-yt-1', name: 'YT Channel', platform: 'youtube' }]
+        },
+        new Map([['youtube:UC-yt-1', Buffer.from('tok-yt1')]]),
+        now
+      )
+
+      queue.add(
+        'b-4field',
+        [
+          {
+            channelIds: [fb1, 'youtube:UC-yt-1'],
+            videoPath: 'short.mp4',
+            title: 'Tiêu đề ban đầu',
+            description: 'Mô tả ban đầu',
+            tags: ['review', 'gia dụng'],
+            comment: 'Bình luận đầu'
+          }
+        ],
+        now
+      )
+
+      const fbItem = queue.list().find((i) => i.channelId === fb1)!
+      const ytItem = queue.list().find((i) => i.channelId === 'youtube:UC-yt-1')!
+
+      expect(fbItem).toMatchObject({
+        title: 'Tiêu đề ban đầu',
+        description: 'Mô tả ban đầu',
+        tags: ['review', 'gia dụng'],
+        caption: 'Tiêu đề ban đầu\n\nMô tả ban đầu\n\n#review #giadụng',
+        comment: 'Bình luận đầu'
+      })
+      expect(ytItem).toMatchObject({
+        title: 'Tiêu đề ban đầu',
+        description: 'Mô tả ban đầu',
+        tags: ['review', 'gia dụng'],
+        caption: 'Tiêu đề ban đầu\n\nMô tả ban đầu\n\n#review #giadụng',
+        comment: 'Bình luận đầu'
+      })
+
+      // Meta allows >100-char title as long as composed caption <= 2,200.
+      const longMetaTitle = 't'.repeat(120)
+      const fbUpdated = queue.updateScheduledItem(fbItem.id, {
+        title: `  ${longMetaTitle}  `,
+        description: '  Mô tả Facebook mới  ',
+        tags: 'shorts, #Gia dụng',
+        comment: '  https://shop.vn/fb  '
+      })
+      expect(fbUpdated).toMatchObject({
+        title: longMetaTitle,
+        description: 'Mô tả Facebook mới',
+        tags: ['shorts', 'Gia dụng'],
+        caption: `${longMetaTitle}\n\nMô tả Facebook mới\n\n#shorts #Giadụng`,
+        comment: 'https://shop.vn/fb'
+      })
+      expect(() =>
+        queue.updateScheduledItem(fbItem.id, {
+          title: 'Tiêu đề',
+          description: 'd'.repeat(2201),
+          tags: [],
+          comment: ''
+        })
+      ).toThrow()
+
+      // YouTube allows >2,200-char description (<= 5,000) when title and tags are valid.
+      const longYtDesc = 'd'.repeat(3000)
+      const ytUpdated = queue.updateScheduledItem(ytItem.id, {
+        title: '  Tiêu đề YouTube hợp lệ  ',
+        description: `  ${longYtDesc}  `,
+        tags: ['shorts', 'review sản phẩm'],
+        comment: '  https://shop.vn/yt  '
+      })
+      expect(ytUpdated).toMatchObject({
+        title: 'Tiêu đề YouTube hợp lệ',
+        description: longYtDesc,
+        tags: ['shorts', 'review sản phẩm'],
+        caption: `Tiêu đề YouTube hợp lệ\n\n${longYtDesc}\n\n#shorts #reviewsảnphẩm`,
+        comment: 'https://shop.vn/yt'
+      })
+
+      // YouTube rejects empty title, >100-char title, >5,000-char description, < or > in tags, and >500-char tags.
+      expect(() =>
+        queue.updateScheduledItem(ytItem.id, {
+          title: '   ',
+          description: 'Mô tả hợp lệ',
+          tags: [],
+          comment: ''
+        })
+      ).toThrow()
+      expect(() =>
+        queue.updateScheduledItem(ytItem.id, {
+          title: 't'.repeat(101),
+          description: 'Mô tả hợp lệ',
+          tags: [],
+          comment: ''
+        })
+      ).toThrow()
+      expect(() =>
+        queue.updateScheduledItem(ytItem.id, {
+          title: 'Tiêu đề hợp lệ',
+          description: 'd'.repeat(5001),
+          tags: [],
+          comment: ''
+        })
+      ).toThrow()
+      expect(() =>
+        queue.updateScheduledItem(ytItem.id, {
+          title: 'Tiêu đề hợp lệ',
+          description: 'Mô tả',
+          tags: ['bad<tag>'],
+          comment: ''
+        })
+      ).toThrow()
+      expect(() =>
+        queue.updateScheduledItem(ytItem.id, {
+          title: 'Tiêu đề hợp lệ',
+          description: 'Mô tả',
+          tags: ['a'.repeat(501)],
+          comment: ''
+        })
+      ).toThrow()
+    } finally {
+      queue.close()
+    }
+  })
+
   it('unlocks a locked scheduled item and reflows only its channel', () => {
     const queue = new ImportQueue(':memory:')
     try {

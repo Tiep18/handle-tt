@@ -1,8 +1,14 @@
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import {
+  composeMetaCaption,
+  parseTags,
+  validateContentForPlatform
+} from '../../shared/contentFormat'
 import { instagramUploadContainer } from '../../shared/importTypes'
 import type {
   AppSettings,
+  AppSettingsPatch,
   AuditCategory,
   AuditEvent,
   AuditEventInput,
@@ -10,14 +16,18 @@ import type {
   AuditLevel,
   Channel,
   ChannelInput,
+  ChannelPlatform,
   ChannelSchedule,
-  MetaConnectionStatus,
-  MetaConnectionSummary,
+  PlatformConnectionStatus,
+  PlatformConnectionSummary,
+  PlatformProvider,
   QueueItem,
   QueueState,
   SaveConnectionChannelInput,
   SaveConnectionInput,
-  SaveConnectionResult
+  SaveConnectionResult,
+  UpdateScheduledInput,
+  YouTubePrivacyStatus
 } from '../../shared/importTypes'
 import {
   defaultSchedule,
@@ -26,37 +36,61 @@ import {
   type NormalizedChannelSchedule
 } from './channelSchedule'
 
-type Entry = Pick<QueueItem, 'videoPath' | 'caption' | 'comment'> & { channelIds: string[] }
+export interface SecretCrypto {
+  canStore: () => boolean
+  encrypt: (value: string) => Buffer
+}
+
+export interface AddQueueRowInput {
+  videoPath: string
+  title?: string
+  description?: string
+  tags?: string[] | string
+  caption?: string
+  comment: string
+  channelIds: string[]
+}
 
 const queueColumns =
-  'id, channelId, videoPath, caption, comment, scheduledAt, state, remotePostId, remoteCommentId, error, locked, retryCount, nextRetryAt, retryStage'
+  'id, channelId, videoPath, title, description, tags, caption, comment, scheduledAt, state, remotePostId, remoteCommentId, error, locked, retryCount, nextRetryAt, retryStage'
 
 const eligibleChannelSql = `
   channelId NOT IN (SELECT channelId FROM channel_schedules WHERE paused = 1)
   AND channelId IN (
     SELECT c.id FROM import_channels c
-    LEFT JOIN meta_connections mc ON mc.id = c.connectionId
-    WHERE c.enabled = 1 AND (c.connectionId IS NULL OR mc.status = 'active')
+    LEFT JOIN platform_connections pc ON pc.id = c.connectionId
+    WHERE c.enabled = 1 AND (c.connectionId IS NULL OR pc.status = 'active')
   )
 `
 
 const MAX_AUDIT_EVENTS = 2000
 const DEFAULT_AUDIT_LIMIT = 500
 const LEGACY_CONNECTION_ID = 'legacy:default'
+const DEFAULT_YOUTUBE_SECRET_KEY = 'defaultYoutubeClientSecret'
 export const missedGraceMs = 60_000
 
 const maxConcurrentUploadsSchema = z.number().int().min(1).max(5)
 const graphVersionSchema = z.string().regex(/^v\d+\.\d+$/)
+const youtubePrivacySchema = z.enum(['public', 'unlisted', 'private'])
 
-/** Redacts Meta tokens, app secrets, and Authorization scheme payloads before persistence. */
-function redactSecrets(text: string): string {
+/** Redacts platform tokens, client secrets, and Authorization scheme payloads before persistence. */
+export function redactSecrets(text: string): string {
   return text
-    .replace(/\b(access_token|client_secret|appsecret_proof)=([^&\s"')]+)/gi, '$1=[REDACTED]')
     .replace(
-      /("(?:access_token|client_secret|appsecret_proof)"\s*:\s*")([^"]+)(")/gi,
+      /\b(access_token|refresh_token|client_secret|appsecret_proof)=([^&\s"')]+)/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(
+      /("(?:access_token|refresh_token|client_secret|appsecret_proof)"\s*:\s*")([^"]+)(")/gi,
       '$1[REDACTED]$3'
     )
     .replace(/\b(Bearer|OAuth)\s+([^\s"')]+)/gi, '$1 [REDACTED]')
+}
+
+function tableExists(db: DatabaseSync, table: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1").get(table)
+  )
 }
 
 function tableColumns(db: DatabaseSync, table: string): Set<string> {
@@ -81,10 +115,50 @@ function addMissingColumns(
   }
 }
 
+function parseStoredTags(raw: string | null | undefined): string[] {
+  if (!raw) return []
+  const trimmed = raw.trim()
+  if (!trimmed) return []
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (Array.isArray(parsed)) {
+        return parseTags(parsed.filter((item): item is string => typeof item === 'string'))
+      }
+    } catch {
+      // Fall back to raw tag parsing when legacy/manual values are not valid JSON arrays.
+    }
+  }
+  return parseTags(trimmed)
+}
+
+function normalizeQueueContent(input: {
+  title?: string
+  description?: string
+  tags?: string[] | string
+  caption?: string
+}): { title: string; description: string; tags: string[]; caption: string } {
+  const hasStructuredFields =
+    input.title !== undefined || input.description !== undefined || input.tags !== undefined
+  const title = (input.title ?? '').trim()
+  const description = hasStructuredFields
+    ? (input.description ?? '').trim()
+    : (input.caption ?? '').trim()
+  const tags = parseTags(input.tags ?? [])
+  const caption = composeMetaCaption({ title, description, tags }) || title || description
+  return { title, description, tags, caption }
+}
+
 function decodeRows(rows: unknown): QueueItem[] {
   return (
     rows as Array<
-      Omit<QueueItem, 'locked' | 'retryCount' | 'nextRetryAt' | 'retryStage'> & {
+      Omit<
+        QueueItem,
+        'title' | 'description' | 'tags' | 'locked' | 'retryCount' | 'nextRetryAt' | 'retryStage'
+      > & {
+        title?: string | null
+        description?: string | null
+        tags?: string | null
         locked: number
         retryCount?: number
         nextRetryAt?: string | null
@@ -93,6 +167,9 @@ function decodeRows(rows: unknown): QueueItem[] {
     >
   ).map((row) => ({
     ...row,
+    title: row.title ?? '',
+    description: row.description ?? '',
+    tags: parseStoredTags(row.tags),
     locked: row.locked === 1,
     retryCount: Number(row.retryCount ?? 0),
     nextRetryAt: row.nextRetryAt ?? null,
@@ -103,15 +180,22 @@ function decodeRows(rows: unknown): QueueItem[] {
 interface RawChannelRow {
   id: string
   name: string
-  platform: 'facebook' | 'instagram'
+  platform: ChannelPlatform
   connectionId: string | null
   enabled: number
   linkedPageId: string | null
   lastImportDir: string | null
+  youtubePrivacy: string | null
+  youtubeMadeForKids: number
+}
+
+function normalizeYoutubePrivacy(value: string | null | undefined): YouTubePrivacyStatus {
+  if (value === 'unlisted' || value === 'private') return value
+  return 'public'
 }
 
 function decodeChannel(row: RawChannelRow): Channel {
-  return {
+  const channel: Channel = {
     id: row.id,
     name: row.name,
     platform: row.platform,
@@ -120,16 +204,22 @@ function decodeChannel(row: RawChannelRow): Channel {
     linkedPageId: row.linkedPageId ?? null,
     lastImportDir: row.lastImportDir ?? null
   }
+  if (row.platform === 'youtube') {
+    channel.youtubePrivacy = normalizeYoutubePrivacy(row.youtubePrivacy)
+    channel.youtubeMadeForKids = row.youtubeMadeForKids === 1
+  }
+  return channel
 }
 
 interface RawConnectionRow {
   id: string
-  metaUserId: string
+  provider: PlatformProvider
+  externalAccountId: string
   name: string
   appId: string
   configId: string
   graphVersion: string
-  status: MetaConnectionStatus
+  status: PlatformConnectionStatus
   lastError: string | null
   grantedScopes: string
   declinedScopes: string
@@ -137,10 +227,12 @@ interface RawConnectionRow {
   updatedAt: string
 }
 
-function decodeConnection(row: RawConnectionRow): MetaConnectionSummary {
+function decodeConnection(row: RawConnectionRow): PlatformConnectionSummary {
   return {
     id: row.id,
-    metaUserId: row.metaUserId,
+    provider: row.provider,
+    externalAccountId: row.externalAccountId,
+    metaUserId: row.externalAccountId,
     name: row.name,
     appId: row.appId,
     configId: row.configId,
@@ -224,6 +316,12 @@ export class ImportQueue {
         ['remoteCommentId', 'TEXT'],
         ['error', 'TEXT']
       ])
+      if (
+        tableExists(this.db, 'meta_connections') &&
+        !tableExists(this.db, 'platform_connections')
+      ) {
+        this.db.exec('ALTER TABLE meta_connections RENAME TO platform_connections')
+      }
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS scheduler_settings (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS desktop_preferences (id INTEGER PRIMARY KEY CHECK (id = 1), keepInTray INTEGER NOT NULL);
@@ -234,9 +332,10 @@ export class ImportQueue {
           channelId TEXT PRIMARY KEY REFERENCES import_channels(id),
           weekdays TEXT NOT NULL, times TEXT NOT NULL, paused INTEGER NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS meta_connections (
+        CREATE TABLE IF NOT EXISTS platform_connections (
           id TEXT PRIMARY KEY,
-          metaUserId TEXT NOT NULL,
+          provider TEXT NOT NULL DEFAULT 'meta',
+          externalAccountId TEXT NOT NULL,
           name TEXT NOT NULL,
           appId TEXT NOT NULL,
           configId TEXT NOT NULL,
@@ -264,7 +363,22 @@ export class ImportQueue {
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS app_secrets (
+          key TEXT PRIMARY KEY,
+          encrypted BLOB NOT NULL
+        );
       `)
+      const connectionColumns = tableColumns(this.db, 'platform_connections')
+      if (!connectionColumns.has('provider')) {
+        this.db.exec(
+          "ALTER TABLE platform_connections ADD COLUMN provider TEXT NOT NULL DEFAULT 'meta'"
+        )
+      }
+      if (connectionColumns.has('metaUserId') && !connectionColumns.has('externalAccountId')) {
+        this.db.exec(
+          'ALTER TABLE platform_connections RENAME COLUMN metaUserId TO externalAccountId'
+        )
+      }
       addMissingColumns(this.db, 'desktop_preferences', [
         ['notifications', 'INTEGER NOT NULL DEFAULT 1']
       ])
@@ -288,20 +402,31 @@ export class ImportQueue {
         `)
       }
       addMissingColumns(this.db, 'import_channels', [
-        ['connectionId', 'TEXT REFERENCES meta_connections(id)'],
+        ['connectionId', 'TEXT REFERENCES platform_connections(id)'],
         ['enabled', 'INTEGER NOT NULL DEFAULT 1'],
         ['linkedPageId', 'TEXT'],
-        ['lastImportDir', 'TEXT']
+        ['lastImportDir', 'TEXT'],
+        ['youtubePrivacy', "TEXT NOT NULL DEFAULT 'public'"],
+        ['youtubeMadeForKids', 'INTEGER NOT NULL DEFAULT 0']
       ])
       addMissingColumns(this.db, 'channel_schedules', [
         ['excludedDates', "TEXT NOT NULL DEFAULT '[]'"],
         ['pausedRanges', "TEXT NOT NULL DEFAULT '[]'"]
       ])
+      const hadDescriptionColumn = tableColumns(this.db, 'import_queue').has('description')
       addMissingColumns(this.db, 'import_queue', [
         ['retryCount', 'INTEGER NOT NULL DEFAULT 0'],
         ['nextRetryAt', 'TEXT'],
-        ['retryStage', 'TEXT']
+        ['retryStage', 'TEXT'],
+        ['title', "TEXT NOT NULL DEFAULT ''"],
+        ['description', "TEXT NOT NULL DEFAULT ''"],
+        ['tags', "TEXT NOT NULL DEFAULT ''"]
       ])
+      if (!hadDescriptionColumn) {
+        this.db.exec(
+          "UPDATE import_queue SET description = caption, tags = '[]' WHERE description = '' AND caption <> ''"
+        )
+      }
       this.backfillLegacyConnection()
     })
   }
@@ -314,10 +439,10 @@ export class ImportQueue {
     const nowIso = new Date().toISOString()
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO meta_connections (
-          id, metaUserId, name, appId, configId, graphVersion, status,
+        `INSERT OR IGNORE INTO platform_connections (
+          id, provider, externalAccountId, name, appId, configId, graphVersion, status,
           lastError, grantedScopes, declinedScopes, connectedAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, '[]', '[]', ?, ?)`
+        ) VALUES (?, 'meta', ?, ?, ?, ?, ?, 'active', NULL, '[]', '[]', ?, ?)`
       )
       .run(
         LEGACY_CONNECTION_ID,
@@ -341,7 +466,8 @@ export class ImportQueue {
   channels(): Channel[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, platform, connectionId, enabled, linkedPageId, lastImportDir
+        `SELECT id, name, platform, connectionId, enabled, linkedPageId, lastImportDir,
+                youtubePrivacy, youtubeMadeForKids
          FROM import_channels ORDER BY platform, name, id`
       )
       .all() as unknown as RawChannelRow[]
@@ -351,9 +477,11 @@ export class ImportQueue {
   saveChannels(channels: ChannelInput[], credentials = new Map<string, Buffer>()): void {
     const save = this.db.prepare(`
       INSERT INTO import_channels (
-        id, name, platform, connectionId, enabled, linkedPageId, lastImportDir
+        id, name, platform, connectionId, enabled, linkedPageId, lastImportDir,
+        youtubePrivacy, youtubeMadeForKids
       ) VALUES (
-        @id, @name, @platform, @connectionId, @enabled, @linkedPageId, @lastImportDir
+        @id, @name, @platform, @connectionId, @enabled, @linkedPageId, @lastImportDir,
+        @youtubePrivacy, @youtubeMadeForKids
       )
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name,
@@ -361,13 +489,19 @@ export class ImportQueue {
         connectionId = COALESCE(excluded.connectionId, import_channels.connectionId),
         enabled = COALESCE(@enabledOverride, import_channels.enabled),
         linkedPageId = COALESCE(excluded.linkedPageId, import_channels.linkedPageId),
-        lastImportDir = COALESCE(excluded.lastImportDir, import_channels.lastImportDir)
+        lastImportDir = COALESCE(excluded.lastImportDir, import_channels.lastImportDir),
+        youtubePrivacy = COALESCE(@youtubePrivacyOverride, import_channels.youtubePrivacy),
+        youtubeMadeForKids = COALESCE(@youtubeMadeForKidsOverride, import_channels.youtubeMadeForKids)
     `)
     this.transaction(() => {
       const saveCredentials = this.db.prepare(
         'INSERT OR REPLACE INTO channel_credentials VALUES (?, ?)'
       )
       for (const channel of channels) {
+        const privacy =
+          channel.youtubePrivacy !== undefined
+            ? youtubePrivacySchema.parse(channel.youtubePrivacy)
+            : null
         save.run({
           id: channel.id,
           name: channel.name,
@@ -376,7 +510,12 @@ export class ImportQueue {
           enabled: channel.enabled === undefined ? 1 : Number(channel.enabled),
           enabledOverride: channel.enabled === undefined ? null : Number(channel.enabled),
           linkedPageId: channel.linkedPageId ?? null,
-          lastImportDir: channel.lastImportDir ?? null
+          lastImportDir: channel.lastImportDir ?? null,
+          youtubePrivacy: privacy ?? 'public',
+          youtubePrivacyOverride: privacy,
+          youtubeMadeForKids: Number(channel.youtubeMadeForKids ?? false),
+          youtubeMadeForKidsOverride:
+            channel.youtubeMadeForKids === undefined ? null : Number(channel.youtubeMadeForKids)
         })
         const encrypted = credentials.get(channel.id)
         if (encrypted) saveCredentials.run(channel.id, encrypted)
@@ -384,20 +523,20 @@ export class ImportQueue {
     })
   }
 
-  /** Lists all saved Meta connections ordered by original connection time. */
-  listConnections(): MetaConnectionSummary[] {
+  /** Lists all saved platform connections ordered by original connection time. */
+  listConnections(): PlatformConnectionSummary[] {
     const rows = this.db
       .prepare(
-        `SELECT id, metaUserId, name, appId, configId, graphVersion, status, lastError,
+        `SELECT id, provider, externalAccountId, name, appId, configId, graphVersion, status, lastError,
                 grantedScopes, declinedScopes, connectedAt, updatedAt
-         FROM meta_connections ORDER BY connectedAt, id`
+         FROM platform_connections ORDER BY connectedAt, id`
       )
       .all() as unknown as RawConnectionRow[]
     return rows.map(decodeConnection)
   }
 
   /**
-   * Upserts a Meta connection and attaches its channels, reassigning shared Pages
+   * Upserts a platform connection and attaches its channels, reassigning shared channels
    * from previous connections without creating duplicate channel rows or dropping queues.
    */
   saveConnection(
@@ -405,10 +544,15 @@ export class ImportQueue {
     credentials = new Map<string, Buffer>(),
     now = new Date()
   ): SaveConnectionResult {
-    const connectionId = input.id ?? `meta:${input.metaUserId}`
+    const provider: PlatformProvider = input.provider ?? 'meta'
+    const externalAccountId = input.externalAccountId ?? input.metaUserId
+    if (!externalAccountId) {
+      throw new Error('Thiếu mã định danh tài khoản cho kết nối.')
+    }
+    const connectionId = input.id ?? `${provider}:${externalAccountId}`
     const nowIso = now.toISOString()
     return this.transaction(() => {
-      this.upsertConnectionRecord(connectionId, input, nowIso)
+      this.upsertConnectionRecord(connectionId, provider, externalAccountId, input, nowIso)
       const { savedIds, reassignedChannelIds } = this.upsertConnectionChannels(
         connectionId,
         input.channels,
@@ -417,7 +561,7 @@ export class ImportQueue {
       if (connectionId !== LEGACY_CONNECTION_ID) {
         this.db
           .prepare(
-            `DELETE FROM meta_connections
+            `DELETE FROM platform_connections
              WHERE id = ?
                AND NOT EXISTS (SELECT 1 FROM import_channels WHERE connectionId = ?)`
           )
@@ -425,9 +569,9 @@ export class ImportQueue {
       }
       const connectionRow = this.db
         .prepare(
-          `SELECT id, metaUserId, name, appId, configId, graphVersion, status, lastError,
+          `SELECT id, provider, externalAccountId, name, appId, configId, graphVersion, status, lastError,
                   grantedScopes, declinedScopes, connectedAt, updatedAt
-           FROM meta_connections WHERE id = ?`
+           FROM platform_connections WHERE id = ?`
         )
         .get(connectionId) as unknown as RawConnectionRow
       return {
@@ -440,17 +584,20 @@ export class ImportQueue {
 
   private upsertConnectionRecord(
     connectionId: string,
+    provider: PlatformProvider,
+    externalAccountId: string,
     input: SaveConnectionInput,
     nowIso: string
   ): void {
     this.db
       .prepare(
-        `INSERT INTO meta_connections (
-          id, metaUserId, name, appId, configId, graphVersion, status,
+        `INSERT INTO platform_connections (
+          id, provider, externalAccountId, name, appId, configId, graphVersion, status,
           lastError, grantedScopes, declinedScopes, connectedAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-          metaUserId = excluded.metaUserId,
+          provider = excluded.provider,
+          externalAccountId = excluded.externalAccountId,
           name = excluded.name,
           appId = excluded.appId,
           configId = excluded.configId,
@@ -463,7 +610,8 @@ export class ImportQueue {
       )
       .run(
         connectionId,
-        input.metaUserId,
+        provider,
+        externalAccountId,
         input.name,
         input.appId,
         input.configId,
@@ -481,16 +629,19 @@ export class ImportQueue {
     credentials: Map<string, Buffer>
   ): { savedIds: Set<string>; reassignedChannelIds: string[] } {
     const selectExisting = this.db.prepare(
-      'SELECT connectionId, enabled, linkedPageId FROM import_channels WHERE id = ?'
+      `SELECT connectionId, enabled, linkedPageId, youtubePrivacy, youtubeMadeForKids
+       FROM import_channels WHERE id = ?`
     )
     const insertChannel = this.db.prepare(
       `INSERT INTO import_channels (
-        id, name, platform, connectionId, enabled, linkedPageId, lastImportDir
-      ) VALUES (?, ?, ?, ?, ?, ?, NULL)`
+        id, name, platform, connectionId, enabled, linkedPageId, lastImportDir,
+        youtubePrivacy, youtubeMadeForKids
+      ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)`
     )
     const updateChannel = this.db.prepare(
       `UPDATE import_channels
-       SET name = ?, platform = ?, connectionId = ?, enabled = ?, linkedPageId = ?
+       SET name = ?, platform = ?, connectionId = ?, enabled = ?, linkedPageId = ?,
+           youtubePrivacy = ?, youtubeMadeForKids = ?
        WHERE id = ?`
     )
     const saveCredentials = this.db.prepare(
@@ -501,8 +652,19 @@ export class ImportQueue {
     const savedIds = new Set<string>()
     for (const channel of channels) {
       savedIds.add(channel.id)
+      const privacy =
+        channel.youtubePrivacy !== undefined
+          ? youtubePrivacySchema.parse(channel.youtubePrivacy)
+          : undefined
       const existing = selectExisting.get(channel.id) as
-        { connectionId: string | null; enabled: number; linkedPageId: string | null } | undefined
+        | {
+            connectionId: string | null
+            enabled: number
+            linkedPageId: string | null
+            youtubePrivacy: string
+            youtubeMadeForKids: number
+          }
+        | undefined
       if (existing) {
         if (existing.connectionId !== null && existing.connectionId !== connectionId) {
           reassignedChannelIds.push(channel.id)
@@ -511,12 +673,19 @@ export class ImportQueue {
           channel.enabled === undefined ? existing.enabled : Number(channel.enabled)
         const nextLinkedPageId =
           channel.linkedPageId === undefined ? existing.linkedPageId : channel.linkedPageId
+        const nextYoutubePrivacy = privacy ?? existing.youtubePrivacy
+        const nextYoutubeMadeForKids =
+          channel.youtubeMadeForKids === undefined
+            ? existing.youtubeMadeForKids
+            : Number(channel.youtubeMadeForKids)
         updateChannel.run(
           channel.name,
           channel.platform,
           connectionId,
           nextEnabled,
           nextLinkedPageId,
+          nextYoutubePrivacy,
+          nextYoutubeMadeForKids,
           channel.id
         )
       } else {
@@ -526,7 +695,9 @@ export class ImportQueue {
           channel.platform,
           connectionId,
           channel.enabled === undefined ? 1 : Number(channel.enabled),
-          channel.linkedPageId ?? null
+          channel.linkedPageId ?? null,
+          privacy ?? 'public',
+          Number(channel.youtubeMadeForKids ?? false)
         )
       }
       const encrypted = credentials.get(channel.id)
@@ -538,17 +709,19 @@ export class ImportQueue {
   /** Updates connection health status and sanitized error note. */
   setConnectionStatus(
     id: string,
-    status: MetaConnectionStatus,
+    status: PlatformConnectionStatus,
     lastError: string | null = null,
     now = new Date()
   ): void {
     const sanitizedError = lastError === null ? null : redactSecrets(lastError)
     this.db
-      .prepare('UPDATE meta_connections SET status = ?, lastError = ?, updatedAt = ? WHERE id = ?')
+      .prepare(
+        'UPDATE platform_connections SET status = ?, lastError = ?, updatedAt = ? WHERE id = ?'
+      )
       .run(status, sanitizedError, now.toISOString(), id)
   }
 
-  /** Removes stored credentials for channels still owned by the connection and marks it disconnected. */
+  /** Removes stored channel credentials for a connection while keeping app_secrets for reconnect. */
   disconnectConnection(id: string, now = new Date()): void {
     this.transaction(() => {
       this.db
@@ -559,10 +732,69 @@ export class ImportQueue {
         .run(id)
       this.db
         .prepare(
-          "UPDATE meta_connections SET status = 'disconnected', lastError = NULL, updatedAt = ? WHERE id = ?"
+          "UPDATE platform_connections SET status = 'disconnected', lastError = NULL, updatedAt = ? WHERE id = ?"
         )
         .run(now.toISOString(), id)
     })
+  }
+
+  /** Persists default privacy and made-for-kids settings for a YouTube channel. */
+  setChannelYoutubeOptions(
+    channelId: string,
+    options: { privacyStatus: YouTubePrivacyStatus; madeForKids: boolean }
+  ): Channel {
+    const privacyStatus = youtubePrivacySchema.parse(options.privacyStatus)
+    const madeForKids = z.boolean().parse(options.madeForKids)
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare('SELECT platform FROM import_channels WHERE id = ?')
+        .get(channelId) as { platform: ChannelPlatform } | undefined
+      if (!existing) throw new Error('Kênh đã chọn không tồn tại.')
+      if (existing.platform !== 'youtube') {
+        throw new Error(
+          'Chỉ kênh YouTube mới hỗ trợ cài đặt quyền riêng tư và nội dung cho trẻ em.'
+        )
+      }
+      this.db
+        .prepare(
+          'UPDATE import_channels SET youtubePrivacy = ?, youtubeMadeForKids = ? WHERE id = ?'
+        )
+        .run(privacyStatus, Number(madeForKids), channelId)
+      return this.channels().find((channel) => channel.id === channelId)!
+    })
+  }
+
+  /** Persists encrypted OAuth credentials for an existing channel (e.g. after token refresh). */
+  saveCredentials(channelId: string, encrypted: Buffer): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO channel_credentials (channelId, encrypted) VALUES (?, ?)')
+      .run(channelId, encrypted)
+  }
+
+  /** Stores an encrypted secret blob in app_secrets. */
+  setAppSecret(key: string, encrypted: Buffer): void {
+    if (!key.trim()) throw new Error('Khóa bí mật không hợp lệ.')
+    this.db
+      .prepare('INSERT OR REPLACE INTO app_secrets (key, encrypted) VALUES (?, ?)')
+      .run(key, encrypted)
+  }
+
+  /** Reads an encrypted secret blob from app_secrets. */
+  getAppSecret(key: string): Buffer | null {
+    const value = this.db
+      .prepare('SELECT encrypted FROM app_secrets WHERE key = ?')
+      .get(key)?.encrypted
+    return value instanceof Uint8Array ? Buffer.from(value) : null
+  }
+
+  /** Checks whether an encrypted secret exists in app_secrets. */
+  hasAppSecret(key: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM app_secrets WHERE key = ? LIMIT 1').get(key))
+  }
+
+  /** Deletes an encrypted secret from app_secrets. */
+  deleteAppSecret(key: string): void {
+    this.db.prepare('DELETE FROM app_secrets WHERE key = ?').run(key)
   }
 
   /** Persists the last folder used to import workbooks/videos for a channel. */
@@ -592,24 +824,38 @@ export class ImportQueue {
     })
   }
 
-  /** Reads persisted app settings, seeding missing Meta App defaults from environment variables. */
-  appSettings(env: Record<string, string | undefined> = process.env): AppSettings {
+  /** Reads persisted app settings, seeding missing Meta/YouTube defaults from environment variables. */
+  appSettings(
+    env: Record<string, string | undefined> = process.env,
+    secretCrypto?: SecretCrypto
+  ): AppSettings {
     const rows = this.db.prepare('SELECT key, value FROM app_settings').all() as Array<{
       key: string
       value: string
     }>
     const map = new Map(rows.map((row) => [row.key, row.value]))
     const seedIfMissing = (key: string, candidate: string | undefined): void => {
-      if (!map.has(key) && candidate) {
+      const value = candidate?.trim()
+      if (!map.has(key) && value) {
         this.db
           .prepare('INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)')
-          .run(key, candidate)
-        map.set(key, candidate)
+          .run(key, value)
+        map.set(key, value)
       }
     }
     seedIfMissing('defaultMetaAppId', env.META_APP_ID)
     seedIfMissing('defaultMetaConfigId', env.META_CONFIG_ID)
     seedIfMissing('defaultMetaGraphVersion', env.META_GRAPH_VERSION)
+    seedIfMissing('defaultYoutubeClientId', env.YOUTUBE_CLIENT_ID)
+
+    const youtubeSecretEnv = env.YOUTUBE_CLIENT_SECRET?.trim()
+    if (
+      youtubeSecretEnv &&
+      !this.hasAppSecret(DEFAULT_YOUTUBE_SECRET_KEY) &&
+      secretCrypto?.canStore()
+    ) {
+      this.setAppSecret(DEFAULT_YOUTUBE_SECRET_KEY, secretCrypto.encrypt(youtubeSecretEnv))
+    }
 
     const rawConcurrency = Number(map.get('maxConcurrentUploads') ?? 2)
     const maxConcurrentUploads =
@@ -621,12 +867,14 @@ export class ImportQueue {
       defaultMetaAppId: map.get('defaultMetaAppId') ?? '',
       defaultMetaConfigId: map.get('defaultMetaConfigId') ?? '',
       defaultMetaGraphVersion: map.get('defaultMetaGraphVersion') || 'v26.0',
-      maxConcurrentUploads
+      maxConcurrentUploads,
+      defaultYoutubeClientId: map.get('defaultYoutubeClientId') ?? '',
+      hasDefaultYoutubeClientSecret: this.hasAppSecret(DEFAULT_YOUTUBE_SECRET_KEY)
     }
   }
 
-  /** Validates and persists partial updates to app settings. */
-  updateAppSettings(patch: Partial<AppSettings>): AppSettings {
+  /** Validates and persists partial updates to app settings, encrypting any YouTube client secret. */
+  updateAppSettings(patch: AppSettingsPatch, secretCrypto?: SecretCrypto): AppSettings {
     return this.transaction(() => {
       const upsert = this.db.prepare(
         `INSERT INTO app_settings (key, value) VALUES (?, ?)
@@ -647,7 +895,21 @@ export class ImportQueue {
         if (version) graphVersionSchema.parse(version)
         upsert.run('defaultMetaGraphVersion', version || 'v26.0')
       }
-      return this.appSettings()
+      if (patch.defaultYoutubeClientId !== undefined) {
+        upsert.run('defaultYoutubeClientId', patch.defaultYoutubeClientId.trim())
+      }
+      if (patch.defaultYoutubeClientSecret !== undefined) {
+        const secret = patch.defaultYoutubeClientSecret.trim()
+        if (secret) {
+          if (!secretCrypto?.canStore()) {
+            throw new Error('Hệ điều hành chưa có kho lưu bí mật an toàn.')
+          }
+          this.setAppSecret(DEFAULT_YOUTUBE_SECRET_KEY, secretCrypto.encrypt(secret))
+        } else {
+          this.deleteAppSecret(DEFAULT_YOUTUBE_SECRET_KEY)
+        }
+      }
+      return this.appSettings({})
     })
   }
 
@@ -888,20 +1150,46 @@ export class ImportQueue {
     return row?.connectionId ?? null
   }
 
-  /** Updates caption and comment for a waiting scheduled item and records an audit event. */
-  updateScheduledItem(id: number, input: { caption: string; comment: string }): QueueItem {
-    const caption = input.caption.trim()
+  /** Updates title, description, tags, caption, and comment for a waiting scheduled item using platform rules. */
+  updateScheduledItem(id: number, input: UpdateScheduledInput): QueueItem {
     const comment = input.comment.trim()
-    if (!caption || caption.length > 2200) {
-      throw new Error('Caption cần có nội dung và tối đa 2.200 ký tự.')
-    }
     return this.transaction(() => {
-      this.requireQueueItem(id, 'scheduled', 'Chỉ có thể sửa nội dung bài đang chờ.')
+      const existing = this.requireQueueItem(
+        id,
+        'scheduled',
+        'Chỉ có thể sửa nội dung bài đang chờ.'
+      )
+      const channel = this.db
+        .prepare('SELECT platform FROM import_channels WHERE id = ?')
+        .get(existing.channelId) as { platform: ChannelPlatform } | undefined
+      if (!channel) {
+        throw new Error('Kênh đã chọn không tồn tại.')
+      }
+
+      const isLegacyCaptionUpdate =
+        input.title === undefined && input.description === undefined && input.caption !== undefined
+      const title = isLegacyCaptionUpdate ? '' : (input.title ?? '').trim()
+      const description = isLegacyCaptionUpdate
+        ? (input.caption ?? '').trim()
+        : (input.description ?? '').trim()
+      const tags = parseTags(input.tags ?? [])
+
+      const validation = validateContentForPlatform(
+        { title, description, tags, legacyFormat: false },
+        channel.platform
+      )
+      if (validation.error) {
+        throw new Error(validation.error)
+      }
+
+      const caption = composeMetaCaption({ title, description, tags }) || title || description
       const result = this.db
         .prepare(
-          "UPDATE import_queue SET caption = ?, comment = ? WHERE id = ? AND state = 'scheduled'"
+          `UPDATE import_queue
+           SET title = ?, description = ?, tags = ?, caption = ?, comment = ?
+           WHERE id = ? AND state = 'scheduled'`
         )
-        .run(caption, comment, id)
+        .run(title, description, JSON.stringify(tags), caption, comment, id)
       if (result.changes !== 1) {
         throw new Error('Chỉ có thể sửa nội dung bài đang chờ.')
       }
@@ -1109,7 +1397,7 @@ export class ImportQueue {
     this.transaction(() => {
       const interrupted = this.db
         .prepare(
-          `SELECT q.id, q.channelId, q.state, q.videoPath, c.connectionId
+          `SELECT q.id, q.channelId, q.state, q.videoPath, c.connectionId, c.platform
            FROM import_queue q
            LEFT JOIN import_channels c ON c.id = q.channelId
            WHERE q.state IN ('publishing', 'commenting')
@@ -1121,26 +1409,31 @@ export class ImportQueue {
         state: 'publishing' | 'commenting'
         videoPath: string
         connectionId: string | null
+        platform: ChannelPlatform | null
       }>
       if (interrupted.length === 0) return
-      this.db.exec(`
-        UPDATE import_queue
-        SET state = 'review',
-            error = 'Kiểm tra Reel trên Meta trước khi đăng lại.',
-            retryCount = 0,
-            nextRetryAt = NULL,
-            retryStage = NULL
-        WHERE state = 'publishing';
-        UPDATE import_queue
-        SET state = 'comment_review',
-            error = 'Kiểm tra trên Meta xem bình luận đã xuất hiện chưa.',
-            retryCount = 0,
-            nextRetryAt = NULL,
-            retryStage = NULL
-        WHERE state = 'commenting';
-      `)
+      const updateInterrupted = this.db.prepare(
+        `UPDATE import_queue
+         SET state = ?,
+             error = ?,
+             retryCount = 0,
+             nextRetryAt = NULL,
+             retryStage = NULL
+         WHERE id = ?`
+      )
       const now = new Date()
       for (const row of interrupted) {
+        const isYoutube = row.platform === 'youtube'
+        const nextState: QueueState = row.state === 'publishing' ? 'review' : 'comment_review'
+        const errorMessage =
+          row.state === 'publishing'
+            ? isYoutube
+              ? 'Kiểm tra video trên YouTube Studio trước khi đăng lại.'
+              : 'Kiểm tra Reel trên Meta trước khi đăng lại.'
+            : isYoutube
+              ? 'Kiểm tra trên YouTube Studio xem bình luận đã xuất hiện chưa.'
+              : 'Kiểm tra trên Meta xem bình luận đã xuất hiện chưa.'
+        updateInterrupted.run(nextState, errorMessage, row.id)
         this.recordAudit(
           {
             level: 'warning',
@@ -1374,7 +1667,7 @@ export class ImportQueue {
     )
   }
 
-  add(batchId: string, rows: Entry[], now = new Date()): number {
+  add(batchId: string, rows: AddQueueRowInput[], now = new Date()): number {
     return this.transaction(() => {
       const existing = this.db
         .prepare('SELECT count FROM import_batches WHERE id = ?')
@@ -1390,15 +1683,29 @@ export class ImportQueue {
       const count = rows.reduce((total, row) => total + new Set(row.channelIds).size, 0)
       this.db.prepare('INSERT INTO import_batches VALUES (?, ?)').run(batchId, count)
       const insert = this.db.prepare(
-        'INSERT INTO import_queue (batchId, channelId, videoPath, caption, comment, scheduledAt) VALUES (?, ?, ?, ?, ?, ?)'
+        `INSERT INTO import_queue (
+          batchId, channelId, videoPath, title, description, tags, caption, comment, scheduledAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       for (const row of rows) {
+        const content = normalizeQueueContent(row)
+        const tagsJson = JSON.stringify(content.tags)
         for (const channelId of new Set(row.channelIds)) {
           const occupied = slots.get(channelId)
           if (!occupied) throw new Error('Kênh đã chọn không tồn tại.')
           if (!schedules.has(channelId)) schedules.set(channelId, this.channelSchedule(channelId))
           const scheduledAt = nextSlot(now.getTime(), occupied, schedules.get(channelId)!)
-          insert.run(batchId, channelId, row.videoPath, row.caption, row.comment, scheduledAt)
+          insert.run(
+            batchId,
+            channelId,
+            row.videoPath,
+            content.title,
+            content.description,
+            tagsJson,
+            content.caption,
+            row.comment,
+            scheduledAt
+          )
           occupied.add(scheduledAt)
         }
       }
