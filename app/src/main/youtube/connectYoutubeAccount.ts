@@ -272,8 +272,9 @@ export async function connectYoutubeAccount(
     secretsToRedact
   )
 
-  const expectedAccountId = existing?.externalAccountId ?? existing?.metaUserId
-  if (existing && expectedAccountId && channelId !== expectedAccountId) {
+  const expectedAccountId =
+    existing?.externalAccountId?.trim() || existing?.metaUserId?.trim() || ''
+  if (existing && (!expectedAccountId || channelId !== expectedAccountId)) {
     throw new Error(
       `Kênh YouTube vừa đăng nhập (${channelTitle}) không khớp với kết nối "${existing.name}". Hãy đăng nhập đúng kênh hoặc dùng "Thêm tài khoản YouTube".`
     )

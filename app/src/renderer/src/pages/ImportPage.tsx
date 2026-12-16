@@ -190,7 +190,9 @@ export function ImportPage({
   )
   const samePlatformRows = findSamePlatformMultiChannelRows(rows, selectedForRow, enabledChannelMap)
   const effectiveAcceptWarnings =
-    (hasBlockingWarnings && acceptWarnings) || (samePlatformRows.length > 0 && confirmSamePlatform)
+    (hasBlockingWarnings || samePlatformRows.length > 0) &&
+    (!hasBlockingWarnings || acceptWarnings) &&
+    (!samePlatformRows.length || confirmSamePlatform)
 
   async function handleChooseFiles(): Promise<void> {
     setSubmitting(true)

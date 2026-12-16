@@ -86,7 +86,7 @@ describe('YouTubeAdapter', () => {
         })
       }
 
-      // Chunk 3: still not final (384 KiB .. 524287), respond 308 without Range header
+      // Chunk 3 (final chunk from 384 KiB to EOF): server completes upload with 200 and video ID
       if (contentRange === `bytes ${384 * 1024}-${totalBytes - 1}/${totalBytes}`) {
         return Response.json({ id: 'yt-vid-1' }, { status: 200 })
       }
@@ -379,6 +379,54 @@ describe('YouTubeAdapter', () => {
         })
       ).rejects.toBeInstanceOf(YouTubeApiError)
       expect(putCount).toBeLessThanOrEqual(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws transient YouTubeApiError when an intermediate 308 response omits the Range header instead of advancing offset', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yt-adapter-308-norange-'))
+    const videoPath = join(dir, 'short.mp4')
+    const chunkSize = 256 * 1024
+    const totalBytes = chunkSize * 2 + 1024
+    await writeFile(videoPath, Buffer.alloc(totalBytes, 5))
+
+    try {
+      let putCalls = 0
+      const adapter = new YouTubeAdapter(
+        createTestClient(async (input) => {
+          if (input.toString().includes('uploadType=resumable')) {
+            return new Response(null, {
+              status: 200,
+              headers: { Location: 'https://upload.example.com/resumable?upload_id=no-range-1' }
+            })
+          }
+          putCalls += 1
+          return new Response(null, { status: 308 })
+        })
+      )
+
+      let caught: unknown
+      try {
+        await adapter.publishShort({
+          videoPath,
+          title: 'Missing Range 308',
+          description: '',
+          tags: [],
+          privacyStatus: 'public',
+          madeForKids: false,
+          chunkSizeBytes: chunkSize
+        })
+      } catch (error) {
+        caught = error
+      }
+
+      expect(putCalls).toBe(1)
+      expect(caught).toBeInstanceOf(YouTubeApiError)
+      const apiErr = caught as YouTubeApiError
+      expect(apiErr.statusCode).toBe(308)
+      expect(apiErr.isTransient).toBe(true)
+      expect(apiErr.ambiguousPublish).toBe(false)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

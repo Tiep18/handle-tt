@@ -26,22 +26,18 @@ function parseResumableRangeNextOffset(
   currentOffset: number,
   chunkEndOffset: number,
   totalBytes: number,
-  isFinalChunk: boolean,
   uploadUrl: string
 ): number {
   if (!rangeHeader) {
-    if (isFinalChunk) {
-      throw new YouTubeApiError(
-        'YouTube trả về 308 Resume Incomplete ở chunk cuối cùng mà không có Range header.',
-        {
-          statusCode: 308,
-          isTransient: true,
-          ambiguousPublish: false,
-          endpoint: uploadUrl
-        }
-      )
-    }
-    return currentOffset + (chunkEndOffset - currentOffset)
+    throw new YouTubeApiError(
+      'YouTube trả về 308 Resume Incomplete mà không có Range header xác nhận byte đã nhận.',
+      {
+        statusCode: 308,
+        isTransient: true,
+        ambiguousPublish: false,
+        endpoint: uploadUrl
+      }
+    )
   }
 
   const match = rangeHeader.trim().match(/^bytes=0-(\d+)$/i)
@@ -228,7 +224,6 @@ export class YouTubeAdapter {
             offset,
             offset + chunkLength,
             fileSize,
-            isFinalChunk,
             uploadUrl
           )
           continue

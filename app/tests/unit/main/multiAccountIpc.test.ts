@@ -300,6 +300,23 @@ describe('multi-account Meta auth orchestration and IPC', () => {
       expect(queue.channels().find((c) => c.id === 'facebook:page-1')?.connectionId).toBe(
         'meta:user-1'
       )
+
+      const originalList = queue.listConnections.bind(queue)
+      const listSpy = vi
+        .spyOn(queue, 'listConnections')
+        .mockImplementation(() =>
+          originalList().map((conn) =>
+            conn.id === 'meta:user-1' ? { ...conn, externalAccountId: '', metaUserId: '' } : conn
+          )
+        )
+      await expect(
+        connectMetaAccount(queue, {
+          connectionId: 'meta:user-1',
+          authorize: async () => 'user-token-1',
+          fetchImpl
+        })
+      ).rejects.toThrow(/không khớp/i)
+      listSpy.mockRestore()
     } finally {
       queue.close()
     }

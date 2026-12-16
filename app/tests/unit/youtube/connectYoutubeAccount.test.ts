@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ImportQueue } from '../../../src/main/import/importQueue'
 import { connectYoutubeAccount } from '../../../src/main/youtube/connectYoutubeAccount'
 
@@ -454,6 +454,54 @@ describe('connectYoutubeAccount', () => {
         clientSecret: 'custom-secret-2'
       })
       expect(reconnected.connection.status).toBe('active')
+    } finally {
+      queue.close()
+    }
+  })
+
+  it('rejects reconnect when existing connection lacks an expected externalAccountId', async () => {
+    const queue = new ImportQueue(':memory:')
+    try {
+      queue.saveConnection({
+        id: 'youtube:UC_NO_EXT',
+        provider: 'youtube',
+        externalAccountId: 'UC_NO_EXT',
+        name: 'Corrupt Connection',
+        appId: 'yt-client-1',
+        configId: '',
+        graphVersion: 'v3',
+        grantedScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+        declinedScopes: [],
+        channels: [{ id: 'youtube:UC_NO_EXT', name: 'Corrupt Channel', platform: 'youtube' }]
+      })
+      queue.setAppSecret('youtubeClientSecret:youtube:UC_NO_EXT', encryptString('yt-secret-1'))
+
+      const originalList = queue.listConnections.bind(queue)
+      vi.spyOn(queue, 'listConnections').mockImplementation(() =>
+        originalList().map((conn) =>
+          conn.id === 'youtube:UC_NO_EXT'
+            ? { ...conn, externalAccountId: '', metaUserId: '' }
+            : conn
+        )
+      )
+
+      await expect(
+        connectYoutubeAccount(queue, {
+          connectionId: 'youtube:UC_NO_EXT',
+          canStore: () => true,
+          encryptString,
+          decryptString,
+          authorize: async () => ({
+            accessToken: 'yt-access-1',
+            refreshToken: 'yt-refresh-1',
+            expiresAt: '2026-12-16T09:00:00.000Z',
+            grantedScopes: ['https://www.googleapis.com/auth/youtube.upload']
+          }),
+          fetchImpl: createYoutubeChannelFetch({
+            'yt-access-1': [{ id: 'UC_ANY_CHANNEL', title: 'Any Channel' }]
+          })
+        })
+      ).rejects.toThrow(/không khớp/i)
     } finally {
       queue.close()
     }

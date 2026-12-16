@@ -20,9 +20,11 @@ describe('contentFormat', () => {
     expect(parseTags([' #tag1 ', 'tag1', '', '#tag2'])).toEqual(['tag1', 'tag2'])
   })
 
-  it('converts tags to hashtags preserving Vietnamese Unicode letters and digits', () => {
+  it('converts tags to hashtags preserving Vietnamese Unicode letters, digits, and underscores', () => {
     expect(toHashtag('Gia dụng thông minh!')).toBe('#Giadụngthôngminh')
     expect(toHashtag('Top 10 sản phẩm 2026')).toBe('#Top10sảnphẩm2026')
+    expect(toHashtag('hang_noi_dia')).toBe('#hang_noi_dia')
+    expect(toHashtag('___')).toBe('')
     expect(toHashtag('!!!')).toBe('')
   })
 

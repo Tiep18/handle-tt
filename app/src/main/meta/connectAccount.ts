@@ -114,8 +114,9 @@ export async function connectMetaAccount(
     }
   ).connect()
 
-  const expectedAccountId = expectedConnection?.externalAccountId ?? expectedConnection?.metaUserId
-  if (expectedConnection && connection.metaUserId !== expectedAccountId) {
+  const expectedAccountId =
+    expectedConnection?.externalAccountId?.trim() || expectedConnection?.metaUserId?.trim() || ''
+  if (expectedConnection && (!expectedAccountId || connection.metaUserId !== expectedAccountId)) {
     throw new Error(
       `Tài khoản Facebook vừa đăng nhập (${connection.metaUserName}) không khớp với kết nối "${expectedConnection.name}". Hãy đăng nhập đúng tài khoản hoặc dùng "Thêm tài khoản Meta".`
     )

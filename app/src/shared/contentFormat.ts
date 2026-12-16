@@ -53,9 +53,9 @@ function splitRawTags(raw: string): string[] {
   return [trimmed]
 }
 
-/** Formats a tag label as a social hashtag while keeping Unicode letters and digits. */
+/** Formats a tag label as a social hashtag while keeping Unicode letters, digits, and underscores. */
 export function toHashtag(tag: string): string {
-  const cleaned = tag.normalize('NFC').replace(/[^\p{L}\p{N}\p{M}]/gu, '')
+  const cleaned = tag.normalize('NFC').replace(/[^\p{L}\p{N}\p{M}_]/gu, '')
   if (!cleaned || !/[\p{L}\p{N}]/u.test(cleaned)) return ''
   return `#${cleaned}`
 }

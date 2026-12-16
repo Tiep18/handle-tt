@@ -625,4 +625,64 @@ describe('ImportPage', () => {
       expect(confirmButton).toBeEnabled()
     })
   })
+
+  it('requires both blocking warning and same-platform checkboxes before enabling confirm when both apply', async () => {
+    const preview = makePreview([
+      makeRow({
+        rowNumber: 2,
+        filename: 'legacy-multi-yt.mp4',
+        title: '',
+        description: 'Dòng đầu làm tiêu đề\nChi tiết',
+        tags: [],
+        caption: 'Dòng đầu làm tiêu đề\nChi tiết',
+        comment: '',
+        legacyFormat: true
+      })
+    ])
+    const onPreview = vi.fn().mockResolvedValue(preview)
+    const onSave = vi.fn().mockResolvedValue(2)
+
+    render(
+      <ConfigProvider theme={handleTtTheme}>
+        <ImportPage
+          connections={makeConnections()}
+          channels={makeChannels()}
+          onPreview={onPreview}
+          onSave={onSave}
+          onOpenSettings={vi.fn()}
+        />
+      </ConfigProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Chọn file Excel và thư mục video' }))
+    await screen.findByText('legacy-multi-yt.mp4')
+
+    const rowSelect = screen.getByRole('combobox', { name: 'Kênh dòng 2' })
+    fireEvent.mouseDown(rowSelect)
+    fireEvent.click(await screen.findByText('YouTube · Shorts Chính'))
+    fireEvent.click(await screen.findByText('YouTube · Shorts Phụ'))
+
+    const confirmButton = screen.getByRole('button', { name: 'Xác nhận xếp lịch' })
+    const warningCheckbox = await screen.findByRole('checkbox', { name: /Chấp nhận cảnh báo/i })
+    const samePlatformCheckbox = await screen.findByRole('checkbox', {
+      name: 'Tôi xác nhận đăng cùng nội dung lên nhiều kênh cùng nền tảng'
+    })
+
+    expect(confirmButton).toBeDisabled()
+
+    fireEvent.click(warningCheckbox)
+    expect(confirmButton).toBeDisabled()
+
+    fireEvent.click(samePlatformCheckbox)
+    expect(confirmButton).toBeEnabled()
+
+    fireEvent.click(confirmButton)
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith({
+        id: preview.id,
+        acceptWarnings: true,
+        rows: [{ rowNumber: 2, channelIds: ['youtube:yt1', 'youtube:yt2'] }]
+      })
+    })
+  })
 })
