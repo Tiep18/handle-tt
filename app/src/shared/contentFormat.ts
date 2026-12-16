@@ -64,6 +64,16 @@ export function toHashtag(tag: string): string {
 export function composeMetaCaption(input: ContentInput): string {
   const title = (input.title ?? '').trim()
   const description = (input.description ?? '').trim()
+  let effectiveTitle = title
+  if (effectiveTitle && description) {
+    const titleBase = effectiveTitle.replace(/(?:\.{2,}|…)+$/g, '').trim()
+    if (titleBase && description.toLocaleLowerCase().startsWith(titleBase.toLocaleLowerCase())) {
+      const nextChar = description.slice(titleBase.length, titleBase.length + 1)
+      if (!nextChar || titleBase !== effectiveTitle || /[\s.,!?;:\-–—\r\n]/.test(nextChar)) {
+        effectiveTitle = ''
+      }
+    }
+  }
   const seen = new Set<string>()
   const hashtags: string[] = []
   for (const tag of parseTags(input.tags ?? [])) {
@@ -74,7 +84,7 @@ export function composeMetaCaption(input: ContentInput): string {
     seen.add(key)
     hashtags.push(hashtag)
   }
-  return [title, description, hashtags.join(' ')].filter(Boolean).join('\n\n')
+  return [effectiveTitle, description, hashtags.join(' ')].filter(Boolean).join('\n\n')
 }
 
 /** Computes YouTube's total comma-joined tag length, quoting tags that contain whitespace. */

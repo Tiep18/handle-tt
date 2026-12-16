@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ExcelJS from 'exceljs'
@@ -961,6 +961,31 @@ describe('multi-account Meta auth orchestration and IPC', () => {
           rows: [{ rowNumber: 2, channelIds: ['youtube:UC_YT_1'] }]
         })
       ).toBe(1)
+
+      // Folder dialog auto-defaults to sibling videos/ when present, else workbook directory
+      electronState.showOpenDialog.mockClear()
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [legacyPath] })
+        .mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      await expect(invoke('preview')).resolves.toBeNull()
+      expect(electronState.showOpenDialog).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: folder })
+      )
+
+      const siblingVideosDir = join(folder, 'videos')
+      await mkdir(siblingVideosDir, { recursive: true })
+      electronState.showOpenDialog.mockClear()
+      electronState.showOpenDialog
+        .mockResolvedValueOnce({ canceled: false, filePaths: [legacyPath] })
+        .mockResolvedValueOnce({ canceled: true, filePaths: [] })
+      await expect(invoke('preview')).resolves.toBeNull()
+      expect(electronState.showOpenDialog).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({ defaultPath: siblingVideosDir })
+      )
     } finally {
       globalThis.fetch = originalFetch
       queue.close()

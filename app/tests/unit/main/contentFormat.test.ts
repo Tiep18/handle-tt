@@ -44,6 +44,30 @@ describe('contentFormat', () => {
         tags: []
       })
     ).toBe('Chỉ có mô tả')
+
+    expect(
+      composeMetaCaption({
+        title: 'Peony là hoa vừa dễ vừa khó.',
+        description: 'Peony là hoa vừa dễ vừa khó. Dễ vì không cần tạo cánh cầu kì.',
+        tags: ['hoacuom']
+      })
+    ).toBe('Peony là hoa vừa dễ vừa khó. Dễ vì không cần tạo cánh cầu kì.\n\n#hoacuom')
+
+    expect(
+      composeMetaCaption({
+        title: 'Mấy bồ lên tiktok sắm đồ nghề…',
+        description: 'Mấy bồ lên tiktok sắm đồ nghề để vào việc chưaaaa',
+        tags: ['beaded']
+      })
+    ).toBe('Mấy bồ lên tiktok sắm đồ nghề để vào việc chưaaaa\n\n#beaded')
+
+    expect(
+      composeMetaCaption({
+        title: 'Cat',
+        description: 'Catalog mẫu mới',
+        tags: []
+      })
+    ).toBe('Cat\n\nCatalog mẫu mới')
   })
 
   it('computes YouTube quoted comma-joined tag length and enforces YouTube limits', () => {

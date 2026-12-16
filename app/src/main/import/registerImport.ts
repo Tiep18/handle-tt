@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import { app, dialog, ipcMain, safeStorage, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { validateContentForPlatforms } from '../../shared/contentFormat'
@@ -322,15 +322,18 @@ export function registerImport(
         filters: [{ name: 'Excel', extensions: ['xlsx'] }]
       })
       if (workbook.canceled) return null
+      const workbookDir = dirname(workbook.filePaths[0])
+      const siblingVideosDir = join(workbookDir, 'videos')
+      const videoDefaultPath = existsSync(siblingVideosDir) ? siblingVideosDir : workbookDir
       const folder = await dialog.showOpenDialog(window, {
         title: 'Chọn thư mục chứa video',
-        ...(defaultPath ? { defaultPath } : {}),
+        defaultPath: videoDefaultPath,
         properties: ['openDirectory']
       })
       if (folder.canceled) return null
       const rows = await readImportImpl(workbook.filePaths[0], folder.filePaths[0])
       preview = { id: randomUUID(), rows }
-      previewWorkbookDir = dirname(workbook.filePaths[0])
+      previewWorkbookDir = workbookDir
       previewPreferredChannelId = preferredChannelId
       return preview
     })
