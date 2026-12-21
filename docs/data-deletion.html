@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>User Data Deletion Instructions — Handle TT</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f5f7f6;
+        --card: #ffffff;
+        --border: #e3e8e6;
+        --text: #16211e;
+        --muted: #556560;
+        --accent: #1f5c52;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 40px 20px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        line-height: 1.65;
+      }
+      main {
+        max-width: 820px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 36px;
+      }
+      h1 {
+        margin-top: 0;
+        font-size: 26px;
+      }
+      h2 {
+        margin-top: 28px;
+        font-size: 18px;
+        color: var(--accent);
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 14px;
+        margin-bottom: 24px;
+      }
+      ol,
+      ul {
+        padding-left: 20px;
+      }
+      a {
+        color: var(--accent);
+      }
+      code {
+        background: #eef4f2;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 90%;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>User Data Deletion Instructions for Handle TT</h1>
+      <p class="meta">Last updated: December 21, 2026 · Related: <a href="./privacy-policy.html">Privacy Policy</a></p>
+
+      <p>
+        Handle TT stores all OAuth tokens, channel metadata, schedules, and logs locally on your
+        Windows computer and does not maintain any external server database of your personal data.
+        You can delete your data and revoke Handle TT's access at any time by following the steps
+        below:
+      </p>
+
+      <h2>Step 1: Disconnect Account Inside Handle TT</h2>
+      <ol>
+        <li>Open the <strong>Handle TT</strong> desktop application.</li>
+        <li>Navigate to <strong>Tài khoản &amp; Cài đặt</strong> (Accounts &amp; Settings).</li>
+        <li>Click <strong>Ngắt kết nối</strong> (Disconnect) on the Meta or YouTube account to wipe its encrypted credentials from local storage.</li>
+      </ol>
+
+      <h2>Step 2: Delete All Local Application Data (Optional Full Wipe)</h2>
+      <ol>
+        <li>Quit Handle TT completely (choose <strong>Thoát ứng dụng</strong> from the system tray if minimized).</li>
+        <li>
+          Delete the local application data folder at
+          <code>%APPDATA%\Handle TT\</code> (specifically <code>import-queue.sqlite</code> and any
+          <code>.env</code> file).
+        </li>
+      </ol>
+
+      <h2>Step 3: Revoke Access Directly on Facebook / Meta</h2>
+      <ol>
+        <li>Go to your Facebook account <strong>Settings &amp; Privacy</strong> &rarr; <strong>Settings</strong>.</li>
+        <li>Open <strong>Security and Login</strong> &rarr; <strong>Business Integrations</strong> (or <strong>Apps and Websites</strong>).</li>
+        <li>Find <strong>Handle TT</strong> (or your connected Meta App name) and click <strong>Remove</strong> to revoke all granted permissions immediately.</li>
+      </ol>
+
+      <h2>Contact</h2>
+      <p>
+        If you need assistance removing permissions or verifying data deletion, email
+        <a href="mailto:tieppham1802@gmail.com">tieppham1802@gmail.com</a>.
+      </p>
+
+      <hr style="border: 0; border-top: 1px solid #e3e8e6; margin: 32px 0" />
+
+      <h2>Hướng dẫn bằng tiếng Việt</h2>
+      <p>
+        Do Handle TT không lưu dữ liệu trên máy chủ từ xa, bạn có thể xóa toàn bộ dữ liệu bất cứ lúc
+        nào bằng cách: (1) bấm <strong>Ngắt kết nối</strong> trong mục
+        <strong>Tài khoản &amp; Cài đặt</strong>, (2) thoát app và xóa thư mục
+        <code>%APPDATA%\Handle TT\</code> trên Windows, và (3) gỡ ứng dụng khỏi mục
+        <strong>Tiện ích tích hợp cho doanh nghiệp (Business Integrations)</strong> trong Cài đặt
+        Facebook của bạn.
+      </p>
+    </main>
+  </body>
+</html>

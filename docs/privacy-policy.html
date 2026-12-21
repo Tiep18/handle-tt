@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — Handle TT</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f5f7f6;
+        --card: #ffffff;
+        --border: #e3e8e6;
+        --text: #16211e;
+        --muted: #556560;
+        --accent: #1f5c52;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 40px 20px;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        line-height: 1.65;
+      }
+      main {
+        max-width: 820px;
+        margin: 0 auto;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 36px;
+      }
+      h1 {
+        margin-top: 0;
+        font-size: 26px;
+      }
+      h2 {
+        margin-top: 28px;
+        font-size: 18px;
+        color: var(--accent);
+      }
+      .meta {
+        color: var(--muted);
+        font-size: 14px;
+        margin-bottom: 24px;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      a {
+        color: var(--accent);
+      }
+      code {
+        background: #eef4f2;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 90%;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Privacy Policy for Handle TT</h1>
+      <p class="meta">Last updated: December 21, 2026 · Operator: Tiep Pham</p>
+
+      <p>
+        <strong>Handle TT</strong> is a local-only Windows desktop application that helps page and
+        channel owners schedule and publish short-form videos to their own connected Meta (Facebook
+        Pages &amp; Instagram Professional accounts) and YouTube channels.
+      </p>
+
+      <h2>1. Data We Access &amp; Collect</h2>
+      <p>
+        When you explicitly connect a Facebook/Instagram or Google/YouTube account through official
+        OAuth flows, Handle TT requests only the permissions needed to publish videos and first
+        comments on the channels you choose:
+      </p>
+      <ul>
+        <li>
+          <strong>Meta (Facebook &amp; Instagram):</strong> account/Page/Instagram Business profile
+          identifiers and names, OAuth access tokens, and requested publishing scopes (<code
+            >pages_show_list</code
+          >, <code>pages_manage_posts</code>, <code>pages_read_engagement</code>,
+          <code>pages_manage_engagement</code>, <code>business_management</code>,
+          <code>instagram_basic</code>, <code>instagram_content_publish</code>,
+          <code>instagram_manage_comments</code>).
+        </li>
+        <li>
+          <strong>YouTube (optional):</strong> channel ID/title and OAuth credentials for
+          <code>youtube.upload</code>, <code>youtube.force-ssl</code>, and
+          <code>youtube.readonly</code>.
+        </li>
+        <li>
+          <strong>User-Provided Content:</strong> local video files, Excel spreadsheets, titles,
+          descriptions, tags, comments, and channel schedule settings imported by you on your device.
+        </li>
+      </ul>
+
+      <h2>2. Local-Only Storage &amp; No Developer Servers</h2>
+      <p>
+        Handle TT does <strong>not</strong> operate any external backend server, telemetry service,
+        or analytics tracker. All configuration, queue items, audit logs, and OAuth credentials are
+        stored strictly on your local Windows computer inside
+        <code>%APPDATA%\Handle TT\import-queue.sqlite</code>. Sensitive tokens and client secrets
+        are encrypted using the Windows operating system Data Protection API
+        (<code>Electron safeStorage</code>).
+      </p>
+
+      <h2>3. How Data Is Used &amp; Shared</h2>
+      <ul>
+        <li>
+          Your tokens and media files are transmitted <strong>only directly</strong> from your
+          computer to official Meta Graph API (<code>graph.facebook.com</code>,
+          <code>rupload.facebook.com</code>) or Google/YouTube APIs when executing publishing or
+          authentication actions initiated or scheduled by you.
+        </li>
+        <li>
+          We do not sell, rent, share, or transfer your data to advertisers, data brokers, or third
+          parties.
+        </li>
+      </ul>
+
+      <h2>4. Data Retention &amp; Deletion</h2>
+      <p>
+        All data stays on your device under your sole control until you disconnect the account or
+        delete the local database. Full step-by-step instructions are available on our
+        <a href="./data-deletion.html">User Data Deletion Instructions page</a>.
+      </p>
+
+      <h2>5. Contact</h2>
+      <p>
+        If you have questions about this Privacy Policy or data handling in Handle TT, please contact:
+        <a href="mailto:tieppham1802@gmail.com">tieppham1802@gmail.com</a>.
+      </p>
+
+      <hr style="border: 0; border-top: 1px solid #e3e8e6; margin: 32px 0" />
+
+      <h2>Tóm tắt bằng tiếng Việt</h2>
+      <p>
+        <strong>Handle TT</strong> là ứng dụng desktop chạy hoàn toàn cục bộ trên Windows giúp chủ
+        kênh lên lịch và đăng video ngắn (Facebook Reels, Instagram Reels, YouTube Shorts) kèm bình
+        luận đầu tiên. Ứng dụng không có máy chủ thu thập dữ liệu bên ngoài; toàn bộ token đều được
+        mã hóa cục bộ bằng Windows <code>safeStorage</code> trên máy của bạn và chỉ gửi trực tiếp
+        tới API chính thức của Meta / Google khi bạn kết nối hoặc đến lịch đăng bài. Xem thêm
+        <a href="./data-deletion.html">Hướng dẫn xóa dữ liệu người dùng</a>.
+      </p>
+    </main>
+  </body>
+</html>
